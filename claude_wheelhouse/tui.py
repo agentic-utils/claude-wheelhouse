@@ -21,6 +21,7 @@ import threading
 import time
 import weakref
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Callable, NamedTuple, Self
 
 from rich.console import Group, RenderableType
@@ -139,6 +140,38 @@ TICK_WAIT = 0.3
 TICK_HOLD = 2.0
 PANE_SLOW = 0.020
 PANE_SLOW_EVERY = 60.0
+LAG_EVERY = 300   # ticks (about seconds) between app.log's lines on the loop's lag (LoopLag, #405)
+
+
+class LoopLag:
+    """How late the event loop runs the app's 1 s tick (#405), a line in app.log beside the
+    database every LAG_EVERY ticks: the lag's p95 and max. Lag is a gap between fires past the
+    period, as frame_due reads it; a beat Textual dropped counts as a period late. No timer of
+    its own: what holds up input holds up the tick too."""
+
+    def __init__(self, path: Path, period: float = 1.0) -> None:
+        self.path, self.period = path, period
+        self.before: float | None = None
+        self.lags: list[float] = []
+
+    def fired(self, at: float) -> None:
+        if self.before is not None:
+            self.lags.append(max(0.0, at - self.before - self.period))
+        self.before = at
+        if len(self.lags) >= LAG_EVERY:
+            self.write()
+
+    def write(self) -> None:
+        lags, self.lags = sorted(self.lags), []
+        if not lags:
+            return
+        p95 = lags[min(len(lags) - 1, int(len(lags) * 0.95))]
+        # as pane_timed's lines (#401): stamped, then what
+        line = (f"{away.stamp(away.now())} loop lag: p95 {p95 * 1000:.0f} ms, max {lags[-1] * 1000:.0f} ms "
+                f"over {len(lags)} ticks\n")
+        with contextlib.suppress(OSError):   # a log line is never worth failing the app for
+            with open(self.path, "a") as log:
+                log.write(line)
 # a doc block (doc_blocks) longer than this is rendered on a thread (Transcript._layout): a
 # 42 KB one takes Rich a second or two, which the loop would otherwise stall for
 RENDER_OFF_LOOP = 2000
@@ -5829,6 +5862,7 @@ class WheelhouseApp(App):
         self.doc_quotes: dict[tuple[str, str], str] = {}
         # the state dir: the database's, for a module that keeps files of its own
         state_dir = self.store.path.parent if self.store else db_path().parent
+        self.loop_lag = LoopLag(state_dir / "app.log")   # the loop's lag, logged (#405)
         self.ctx = api.Context(state_dir, self.module_sessions, self.stats_sid, usage=self.client.usage,
                                set_effort=self.set_effort, session_info=self.show_session_info)
         self.panes: list[Widget] = []   # the modules' widgets, mounted in their slots
@@ -6035,6 +6069,7 @@ class WheelhouseApp(App):
     def on_unmount(self) -> None:
         """The daemon's stream let go as the app closes: nothing posts to it after. The
         helper's claude, if one runs, stopped. The last input kept, for the next start's card."""
+        self.loop_lag.write()   # what the last LAG_EVERY ticks left unlogged
         if self.last_input is not None and self.last_input != self.input_kept:
             self.client.note_input(away.stamp(self.last_input))
         deadline = time.monotonic() + CALLS_WAIT   # in all, however many are queued on a daemon that hangs
@@ -6439,11 +6474,14 @@ class WheelhouseApp(App):
         (frame_due): within REST of input, or under SLOW_FPS while frames come late."""
         return at - self.input_at < REST or (at < self.slow_until and at - drawn_at < 1 / SLOW_FPS)
 
-    def tick(self) -> None:
+    def tick(self, owed: bool = False) -> None:
         """The refresh, each second, skipped while a key lands (land): a refresh settles, and a
         burst's arrows are settled by the keys behind them that act on the cursor, or once the
         burst is done (settle), not wherever a tick falls. Nor once the screens are gone: the
-        timer can still fire while the app shuts down, and there is nothing left to paint."""
+        timer can still fire while the app shuts down, and there is nothing left to paint. Only
+        the timer's own fires count to the loop's lag, not an owed refresh's (owed_tick)."""
+        if not owed:
+            self.loop_lag.fired(self.wall())
         if not self.landing and self.screen_stack:
             self.paint_title()   # the daemon out of reach, said even while the animation rests
             now = self.wall()
@@ -6465,7 +6503,7 @@ class WheelhouseApp(App):
         now if input has stayed quiet, else put off again, so the data is never more than about
         a second stale once typing stops."""
         self.tick_owed = None
-        self.tick()
+        self.tick(owed=True)
 
     def paint_title(self) -> None:
         """The title at this frame: one line, never a new size. The daemon out of reach says so
