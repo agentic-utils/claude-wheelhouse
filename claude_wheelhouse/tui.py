@@ -5718,8 +5718,9 @@ class WheelhouseApp(App):
         # bumped whenever that changes, and its one-shot timer, running only while they rest
         self.dwelling: tuple | None = None
         self.dwell_gen = 0
-        self.conversations_tried: dict[str, float] = {}   # ... and when a fetch that brought nothing landed
-        self.conversations_asked: set[str] = set()   # conversations being fetched on a thread (conversation)
+        self.reads_asked: set[tuple] = set()   # Detail's reads being fetched on a thread (fetched)
+        self.reads_tried: dict[tuple, float] = {}   # ... and when a fetch that brought nothing landed
+        self.detail_reads: set[tuple] = set()   # what Detail, as last painted, waits on (fetched)
         self.detail_gen = 0   # Detail's shows, numbered: one overtaken is dropped (show_detail)
         self.older_asked: tuple | None = None   # (session, Detail's text) when a page more was last asked for (reached_top)
         self.detail_waiting = False   # a show from the top under way (show_detail)
@@ -7824,10 +7825,14 @@ class WheelhouseApp(App):
     def paint_detail(self) -> None:
         agent, doc, shown = False, self.selected_doc(), self.shown_doc
         self.detail.doc_key = ("file", shown[0]) if shown else None if self.viewing or not doc else self.selected
-        self.detail.doc_path, gone = None, ""
+        self.detail.doc_path, gone, self.detail_reads = None, "", set()
         if (editor := getattr(self, "detail_editor", None)) is not None:
             editor.follow(self.detail.doc_key)
-        if shown:   # a module's doc, in place of what's selected
+        # a doc under Detail's editor, open or holding edits, is read at once: never hidden while it's fetched
+        editing = editor is not None and (editor.key is not None or bool(editor.edits)) and (shown or doc)
+        if not editing and not self.fetched(*self.detail_keys(shown, doc)):
+            blocks = [("note", READING)]   # fetched on a thread (fetched), Detail painted again as it lands
+        elif shown:   # a module's doc, in place of what's selected
             read = self.client.read_doc(shown[0])
             blocks, gone = file_blocks(*shown, read), (read.get("gone") or "" if read else "")
             self.detail.doc_path, self.detail.doc_mtime = os.path.realpath(shown[0]), mtime_of(read)
@@ -7862,14 +7867,14 @@ class WheelhouseApp(App):
         # tour's conversation dialog, if it's the demo's (saw). Their own words don't count
         turns = {md for who, md in blocks if who in ("claude", "tool")} if self.viewing else set()
         # while it's fetched (conversation) nothing of it is shown yet: as it lands, its turns aren't new ones
-        reading = self.viewing and blocks == [("note", READING)]
+        reading = blocks == [("note", READING)]
         (was, before), self._shown_turns = getattr(self, "_shown_turns", (None, set())), \
-            ((None, set()) if reading else (self.viewing, turns))
+            ((None, set()) if reading and self.viewing else (self.viewing, turns))
         if self.viewing and was == self.viewing and turns - before and self.selected == self.picked:
             self.saw(self.viewing, None, "follow")
         # an item's thread follows too once it's painted (#147): a new answer or reply shows at
         # its end. Newly selected, it shows from its top, as before
-        thread = None if shown or self.viewing or doc else self.selected
+        thread = None if shown or self.viewing or doc or reading else self.selected   # as it lands: from its top
         same, self._detail_thread = thread is not None and thread == getattr(self, "_detail_thread", None), thread
         text = "\n\n".join(md for _, md in blocks)
         # its items' ids clickable (#274): the session it belongs to, a module's doc none
@@ -7953,14 +7958,14 @@ class WheelhouseApp(App):
             self.older_asked = None
             self.client.at_end(self.viewing)
 
-    def conversation_landed(self, sid: str) -> None:
-        """A conversation fetched on a thread (conversation): shown, if it's still the one."""
-        self.conversations_asked.discard(sid)
-        if not self.client.has_conversation(sid):   # unreachable or busy: the tick asks again in a while
-            self.conversations_tried[sid] = self.now()
+    def detail_read_landed(self, key: tuple) -> None:
+        """A read fetched on a thread (fetched): shown, if Detail is still waiting on it."""
+        self.reads_asked.discard(key)
+        if not self.client.has(key):   # unreachable or busy: the tick asks again in a while
+            self.reads_tried[key] = self.now()
             return
-        self.conversations_tried.pop(sid, None)   # fetched: let go later and asked again, it's fetched at once
-        if self.viewing == sid and self.screen_stack:
+        self.reads_tried.pop(key, None)   # fetched: let go later and asked again, it's fetched at once
+        if key in self.detail_reads and self.screen_stack:
             self.paint_detail()
 
     def link_ids(self, blocks: list[tuple[str, str]], sid: str | None) -> list[tuple[str, str]]:
@@ -8044,22 +8049,47 @@ class WheelhouseApp(App):
         box.insert(event.character)
         return True
 
-    def conversation(self, sid: str) -> list[tuple[str, str]]:
-        """A session's conversation. One the daemon has yet to send is fetched on a thread,
-        "reading …" shown meanwhile, and Detail painted again once it's here, if it's still
-        the one shown: the loop never waits on the daemon for it (#327)."""
-        if self.client.remote and not self.client.has_conversation(sid):
-            tried = self.conversations_tried.get(sid)
-            if sid not in self.conversations_asked and (tried is None or self.now() - tried >= CONVERSATION_RETRY):
-                self.conversations_asked.add(sid)
+    def detail_keys(self, shown, doc) -> list[tuple]:
+        """What paint_detail reads, as the client's keys: a module's doc, the conversation
+        viewed, a doc item's file, or an item's thread and, a subagent's, its conversation."""
+        if shown:
+            return [("file", shown[0])]
+        if self.viewing:
+            return [("conversation", self.viewing)]
+        if not self.selected:
+            return []
+        if doc:
+            return [("doc", *self.selected)]
+        item = self.selected[1] and self.client.item(*self.selected)
+        return [("thread", *self.selected)] + [("agent", *self.selected)] * bool(item and item["kind"] == "agent")
 
-                def work() -> None:
-                    try:
-                        self.client.conversation(sid)
-                    finally:   # fetched, refused or failed: the landing is said, and asked again no sooner than CONVERSATION_RETRY
-                        self.post(functools.partial(self.conversation_landed, sid))
-                self.spawn(work, "conversation")
-            return [("note", READING)]
+    def fetched(self, *keys: tuple) -> bool:
+        """Whether what Detail shows (the client's keys: ("thread", sid, ref), ("agent", sid,
+        ref), ("conversation", sid), ("doc", sid, ref), ("file", path)) is here to read without
+        a request to the daemon. Any that isn't is fetched on a thread, "reading …" shown
+        meanwhile, and Detail painted again once it's here, if it's still what Detail shows:
+        a row click never waits on the daemon (#327, #402)."""
+        missing = [key for key in keys if self.client.remote and not self.client.has(key)]
+        self.detail_reads |= set(missing)
+        for key in missing:
+            tried = self.reads_tried.get(key)
+            if key not in self.reads_asked and (tried is None or self.now() - tried >= CONVERSATION_RETRY):
+                self.reads_asked.add(key)
+                self.spawn(functools.partial(self.fetch_read, key), "read")
+        return not missing
+
+    def fetch_read(self, key: tuple) -> None:
+        """On a worker thread: one of fetched's keys, read through the client, which keeps it."""
+        kind, *args = key
+        read = {"thread": self.client.thread, "agent": self.client.agent_conversation, "doc": self.client.document,
+                "file": self.client.read_doc, "conversation": self.client.conversation}[kind]
+        try:
+            read(*args)
+        finally:   # fetched, refused or failed: the landing is said, and asked again no sooner than CONVERSATION_RETRY
+            self.post(functools.partial(self.detail_read_landed, key))
+
+    def conversation(self, sid: str) -> list[tuple[str, str]]:
+        """A session's conversation, fetched already (fetched)."""
         blocks = self.client.conversation(sid)
         if blocks is None:   # the session went
             self.selected = None

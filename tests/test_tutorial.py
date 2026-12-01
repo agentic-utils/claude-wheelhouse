@@ -20,11 +20,11 @@ from test_tui import dwell, one_second
 
 
 def unsettled(app) -> list[str]:
-    """What has yet to land after a pause: a conversation fetched on a thread, "reading…" shown
-    till it's here (WheelhouseApp.conversation, #327), and a callout taken away
+    """What has yet to land after a pause: a Detail read fetched on a thread, "reading…" shown
+    till it's here (WheelhouseApp.fetched, #327, #402), and a callout taken away
     (drop_callouts), still in the DOM beside the next dialog's till Textual prunes it."""
     main = app.screen_stack[0] if app.screen_stack else None
-    return ([f"conversations reading: {sorted(app.conversations_asked)}"] if getattr(app, "conversations_asked", None)
+    return ([f"detail reading: {sorted(map(str, app.reads_asked))}"] if getattr(app, "reads_asked", None)
             else []) + (["a callout going"] if main is not None and any(c._pruning for c in main.query(TourCallout))
                         else [])
 

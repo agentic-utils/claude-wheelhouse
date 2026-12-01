@@ -24,8 +24,9 @@ the designs. Read the matching `.plan/` doc before changing a feature it covers.
   `self.hub` is that same `LocalClient` with `--local`, and None when the app goes
   through a daemon (`client.remote`). Threading (#327): Textual's event loop is the UI
   thread, and widgets are touched only there. Work that isn't a widget touch goes to a
-  worker (`run_worker(thread=True)`) and comes back by `call_from_thread`: a conversation's
-  fetch (`WheelhouseApp.conversation`) and its blocks' render (`show_detail`, numbered by
+  worker (`run_worker(thread=True)`) and comes back by `call_from_thread`: what Detail shows,
+  a conversation, an item's thread or a doc, when the daemon has yet to send it
+  (`WheelhouseApp.fetched`, #402) and its blocks' render (`show_detail`, numbered by
   `detail_gen` so an overtaken result is dropped). A daemon command is acknowledged before it is
   sent (#385): the handler paints what the press does (a busy button, `press`, through
   `WheelhouseApp.pressing`; a row's change, `RemoteClient.expect`; the box cleared), then

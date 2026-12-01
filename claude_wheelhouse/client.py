@@ -87,8 +87,8 @@ class LocalClient(Hub):
     def sessions_loaded(self) -> bool:
         return True   # read from the store at every refresh
 
-    def has_conversation(self, sid: str) -> bool:
-        return True   # in process, a conversation is read where it's asked for
+    def has(self, key: tuple) -> bool:
+        return True   # in process, a thread, conversation or doc is read where it's asked for
 
     def background(self) -> None:
         """The hub's reading at each tick: context sizes, the tab sessions' keepalive, the
@@ -926,11 +926,12 @@ class RemoteClient:
                 self.dirty.add(key)
                 self.lock.notify_all()
 
-    def has_conversation(self, sid: str) -> bool:
-        """Whether a session's conversation is here already, so conversation() answers without
-        a request to the daemon: the app asks for one that isn't on a thread (#327)."""
+    def has(self, key: tuple) -> bool:
+        """Whether a thread, conversation or doc (a cache key) is here already, so reading it
+        answers without a request to the daemon: the app asks for one that isn't on a thread
+        (WheelhouseApp.fetched, #327, #402)."""
         with self.lock:
-            return ("conversation", sid) in self.cache or self.synchronous
+            return key in self.cache or self.synchronous
 
     def agent_conversation(self, sid: str, ref: str) -> list[tuple[str, str]] | None:
         """A subagent item's own conversation; None, unasked, for any other item."""

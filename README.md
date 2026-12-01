@@ -408,8 +408,8 @@ session.
   session's totals, with no context gauge (each session has its own). The charts' shimmer, and the session list's Cylon eyes, rest while you type in an answer box. The
   colours need 24-bit colour: Windows Terminal draws it but doesn't tell WSL, so the
   wheelhouse assumes it there (`TEXTUAL_COLOR_SYSTEM` overrides that).
-  Transcripts are read off the UI thread, so a big one says "reading …" for a moment
-  rather than freezing the app. The UI thread (Textual's event loop) handles keys, clicks
+  Transcripts, threads and docs are read off the UI thread, so one the daemon has yet to
+  send says "reading …" for a moment rather than freezing the app. The UI thread (Textual's event loop) handles keys, clicks
   and drawing; a conversation is fetched from the daemon and rendered on worker threads, and
   shown once the selection rests (about 60 ms), so arrowing through the inbox never waits on
   one. The once-a-second refresh reads and repaints the inbox only when the daemon's version

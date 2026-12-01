@@ -2,6 +2,7 @@
 Detail rendered once a burst of arrows rests and off the loop, a stale render never
 landing, an idle tick that paints nothing, and the animation's frame rates."""
 import asyncio
+import threading
 
 import pytest
 from textual import events
@@ -200,28 +201,31 @@ async def test_a_tick_sort_from_a_worker_lands_only_for_its_version(store, sid, 
     (False, 2, 2.5, 2, "asked again after CONVERSATION_RETRY: fetched again"),
     (True, 2, 0, 2, "fetched, let go, asked again at once: fetched at once, no wait (review 2)"),
 ])
-async def test_a_conversation_that_cannot_be_fetched_is_not_fetched_in_a_loop(store, sid, monkeypatch, brings, asks,
-                                                                               waited, fetches, desc):
+@pytest.mark.parametrize("kind, method", [("conversation", "conversation"), ("thread", "thread"), ("doc", "document"),
+                                          ("file", "read_doc"), ("agent", "agent_conversation")])
+async def test_a_detail_read_that_cannot_be_fetched_is_not_fetched_in_a_loop(store, sid, monkeypatch, brings, asks,
+                                                                             waited, fetches, desc, kind, method):
     app = WheelhouseApp(store)
     async with app.run_test(size=(160, 40)) as pilot:
         await pilot.pause()
         fetched = []
         monkeypatch.setattr(app.client, "remote", True)
         have = [False]
-        monkeypatch.setattr(app.client, "has_conversation", lambda s: have[0])
-        def conversation(s):   # a fetch when it isn't here; once it is, a read of what's kept
+        monkeypatch.setattr(app.client, "has", lambda key: have[0])
+        def read(*args):   # a fetch when it isn't here; once it is, a read of what's kept
             if not have[0]:
-                fetched.append(s)
+                fetched.append(args)
             have[0] = brings
             return []
-        monkeypatch.setattr(app.client, "conversation", conversation)
+        monkeypatch.setattr(app.client, method, read)
         clock = [100.0]
         monkeypatch.setattr(app, "now", lambda: clock[0])
+        key = (kind, sid) if kind == "conversation" else ("file", "/x.md") if kind == "file" else (kind, sid, "T1")
         for i in range(asks):
             if i:
                 clock[0] += waited
             have[0] = False   # not here (again): let go by a refresh, or never fetched
-            assert app.conversation(sid) == [("note", tui.READING)], desc
+            assert not app.fetched(key), desc
             await pilot.app.workers.wait_for_complete()
             await pilot.pause()
         assert len(fetched) == fetches, desc
@@ -248,3 +252,26 @@ async def test_autocleanse_waits_for_the_next_row_due_not_one_kept_past_its_time
         assert ("T1" in shown) == bool(selected), desc
         left = (app.cleanse_due - datetime.now(timezone.utc)).total_seconds()
         assert 150 < left < 190, f"{desc}: due in {left:.0f} s"
+
+
+@pytest.mark.anyio
+async def test_a_row_whose_thread_is_not_here_shows_reading_then_the_thread(store, sid, monkeypatch):
+    """A row picked whose thread the daemon has yet to send: "reading …" at once, the GET on a
+    thread, never the loop, and the thread shown as it lands (#402)."""
+    ref = store.post_item(sid, "task", "the task", body="its body")
+    app = WheelhouseApp(store)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        monkeypatch.setattr(app.client, "remote", True)
+        here, real, loop = set(), app.client.thread, threading.get_ident()
+        monkeypatch.setattr(app.client, "has", lambda key: key in here)
+        def thread(*args):   # fetched on a worker, never the loop; read on the loop once here
+            assert ("thread", *args) in here or threading.get_ident() != loop
+            here.add(("thread", *args))
+            return real(*args)
+        monkeypatch.setattr(app.client, "thread", thread)
+        app.selected = (sid, ref)
+        app.paint_detail()   # the loop held till the assert: the thread can't land before it
+        assert app.detail.blocks == [("note", tui.READING)], "reading, at once"
+        await settle(pilot)
+        assert "its body" in "\n".join(md for _, md in app.detail.blocks), "the thread, as it lands"
