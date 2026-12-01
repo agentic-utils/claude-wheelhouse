@@ -1114,6 +1114,7 @@ of `WHEELHOUSE_DB`, if you set it):
 - `daemon.token`, `daemon.lock` and `daemon.log`: the daemon's secret, the lock that says
   one is running (and its pid), and its output.
 - `launch.log`: each tab launch, with any error from `cmd.exe` or `wt.exe`.
+- `app.log`: the app's slow spots, such as a module pane that took over 20 ms to refresh.
 - `claude-wheelhouse-tutorial/`: the tutorial's scratch directory.
 
 The sessions' conversations stay where Claude Code keeps them, in `~/.claude/projects`,
@@ -1151,7 +1152,7 @@ did, what you expected and what happened, and attach:
 
 - if the app crashed, the traceback it printed in the terminal (a crash in the app goes
   there, not to the logs);
-- `launch.log` and `daemon.log`, which sit next to the database: in
+- `launch.log`, `daemon.log` and `app.log`, which sit next to the database: in
   `~/.local/state/claude-wheelhouse/`, or the directory of `WHEELHOUSE_DB` if you set it;
 - the output of `uv run claude-wheelhouse protocol`, run in the clone: what your sessions
   are told and the command they launch with, under the settings in force in the shell you

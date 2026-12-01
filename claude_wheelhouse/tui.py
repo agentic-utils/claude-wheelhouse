@@ -130,6 +130,15 @@ REST = 1.0
 LATE = 0.020
 SLOW_FPS = 1
 SLOW_HOLD = 2.0
+# the refresh tick waits for input (#401): it skips refresh_data within TICK_WAIT seconds of a key
+# or click, and refreshes once that long has passed without one, or once TICK_HOLD has passed since
+# its last refresh, so typing on never leaves the inbox stale for long. A module pane's hook (each_pane)
+# that takes over PANE_SLOW seconds is logged to app.log beside the database, at most once a
+# PANE_SLOW_EVERY seconds for each pane and hook
+TICK_WAIT = 0.3
+TICK_HOLD = 2.0
+PANE_SLOW = 0.020
+PANE_SLOW_EVERY = 60.0
 # a doc block (doc_blocks) longer than this is rendered on a thread (Transcript._layout): a
 # 42 KB one takes Rich a second or two, which the loop would otherwise stall for
 RENDER_OFF_LOOP = 2000
@@ -5707,6 +5716,10 @@ class WheelhouseApp(App):
         self.steps_waiting: dict[tuple, Callable[[], None]] = {}   # the presses first_press holds, by button and target
         self.animating = True   # whether it runs: paused while unfocused with nothing busy (pace)
         self.input_at = -REST   # when the last key, click or pointer move came: the animation rests after it (frame_due)
+        self.pressed_at = -TICK_WAIT   # when the last key or click came: the refresh waits after it (tick)
+        self.refreshed_at = self.wall()   # when the tick last refreshed: typing on holds it off at most TICK_HOLD (tick)
+        self.tick_owed = None   # the timer of a refresh the tick skipped for input, due once it goes quiet (tick)
+        self.pane_slow_said: dict[tuple[str, str], float] = {}   # when each pane's hook was last logged as slow (each_pane)
         self.frame_period = 0.0   # seconds between animate's timer's fires (frame_due)
         self.fired_at = None   # when animate's timer last fired, and when a frame last drew, by WheelhouseApp.wall (frame_due)
         self.drawn_at = -1.0
@@ -6145,6 +6158,8 @@ class WheelhouseApp(App):
         woke = False
         if isinstance(event, (events.Key, events.MouseEvent)) and not event.is_forwarded:
             self.input_at = self.wall()   # the animation rests a moment (frame_due)
+            if isinstance(event, (events.Key, events.MouseDown)):
+                self.pressed_at = self.input_at   # and the refresh waits (tick)
         if isinstance(event, (events.Key, events.MouseDown, events.MouseScrollDown, events.MouseScrollUp)) \
                 and not event.is_forwarded:
             shown = self.away_window
@@ -6431,9 +6446,26 @@ class WheelhouseApp(App):
         timer can still fire while the app shuts down, and there is nothing left to paint."""
         if not self.landing and self.screen_stack:
             self.paint_title()   # the daemon out of reach, said even while the animation rests
-            self.refresh_data()
+            now = self.wall()
+            quiet = now - self.pressed_at
+            if quiet < TICK_WAIT and now - self.refreshed_at < TICK_HOLD:   # a key or click just came: refreshed once input is quiet (#401)
+                if self.tick_owed is None:
+                    self.tick_owed = self.after(TICK_WAIT - quiet, self.owed_tick)
+            else:
+                if self.tick_owed is not None:
+                    self.tick_owed.stop()
+                    self.tick_owed = None
+                self.refreshed_at = now
+                self.refresh_data()
         if self.helper is not None:
             self.helper.idle()   # its claude stopped after helper.IDLE quiet seconds
+
+    def owed_tick(self) -> None:
+        """The refresh a tick skipped for input (tick), TICK_WAIT after the key or click: run
+        now if input has stayed quiet, else put off again, so the data is never more than about
+        a second stale once typing stops."""
+        self.tick_owed = None
+        self.tick()
 
     def paint_title(self) -> None:
         """The title at this frame: one line, never a new size. The daemon out of reach says so
@@ -8397,13 +8429,28 @@ class WheelhouseApp(App):
                 continue
             try:
                 if getattr(type(widget), hook, None) not in (None, getattr(Widget, hook, None)):
+                    began = time.perf_counter()
                     getattr(widget, hook)(*args)
+                    self.pane_timed(widget, hook, time.perf_counter() - began)
             except Exception as e:
                 self.panes.remove(widget)
                 card = Static(Text(f"{widget.id}: {type(e).__name__}: {e}", style="dim"), classes="module-error")
                 card.pane_id = widget.id
                 widget.parent.mount(card, after=widget)
                 widget.remove()
+
+    def pane_timed(self, widget: Widget, hook: str, took: float) -> None:
+        """A module pane's hook took `took` seconds (each_pane, #401): over PANE_SLOW, a line in
+        app.log beside the database, once a PANE_SLOW_EVERY for each pane and hook, so a slow
+        pane is named without filling the log."""
+        key, at = (str(widget.id), hook), time.monotonic()
+        if took < PANE_SLOW or at - self.pane_slow_said.get(key, -PANE_SLOW_EVERY) < PANE_SLOW_EVERY:
+            return
+        self.pane_slow_said[key] = at
+        line = f"{away.stamp(away.now())} slow pane: {key[0]} {hook} took {took * 1000:.0f} ms\n"
+        with contextlib.suppress(OSError):
+            with open(self.ctx.state_dir / "app.log", "a") as log:
+                log.write(line)
 
     def focus_sid(self) -> str | None:
         """The session in context, for the modules: followed (the current session, D20), else
