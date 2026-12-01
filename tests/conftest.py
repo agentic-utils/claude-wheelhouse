@@ -309,7 +309,10 @@ class Clock:
 
     @staticmethod
     def tick(app) -> None:
-        """The refresh tick firing."""
+        """The refresh tick firing once input has gone quiet: the wait after a key or click
+        (TICK_WAIT, #401) runs on real time, which a loaded run can't hold to, and
+        test_the_tick_waits_for_input covers it on a clock of its own."""
+        app.pressed_at = app.wall() - tui.TICK_WAIT
         app.tick()
 
     @staticmethod
