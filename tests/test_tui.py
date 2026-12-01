@@ -2656,6 +2656,26 @@ async def test_a_changed_transcript_keeps_a_scrolled_up_place(blocks, top, new, 
         assert grown is None or after[keep] == grown, f"{desc}: what grew, below"
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("new, layout, desc", [
+    ([blk(1, 5, " other")], False, "another thread of the same height: drawn again, no layout pass (#400)"),
+    ([blk(1, 9)], True, "a taller one: laid out, as its box grows"),
+    ([blk(1, 2)], True, "a shorter one: laid out, as its box shrinks"),
+])
+async def test_a_transcript_is_laid_out_only_when_its_height_changes(new, layout, desc):
+    async with OneTranscript().run_test(size=(100, 20)) as pilot:
+        t = pilot.app.query_one(Transcript)
+        t.update([blk(0, 5)])
+        await pilot.pause()
+        passes, screen = [], pilot.app.screen
+        real = screen._refresh_layout
+        screen._refresh_layout = lambda *a, **k: (passes.append(1), real(*a, **k))
+        t.update(new)
+        await pilot.pause()
+        assert bool(passes) == layout, desc
+        assert t._layout(t.size.width)[1][0] == new[0][1].split("\n")[0].strip("*"), f"{desc}: shown"
+
+
 class WordTranscript(OneTranscript):
     on_click, full_screen_click = WheelhouseApp.on_click, WheelhouseApp.full_screen_click
 

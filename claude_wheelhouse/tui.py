@@ -912,8 +912,7 @@ class Transcript(Widget, can_focus=False):
         as older turns are put under them (#347)."""
         old, laid, scroll = self.blocks, self._laid, self.parent
         self.blocks = content.blocks if isinstance(content, Blocks) else list(content)
-        self._laid = None
-        self.refresh(layout=True)
+        self.relaid()
         if top and isinstance(scroll, VerticalScroll):   # now, while the old blocks' height stands (#177):
             scroll.scroll_home(animate=False, immediate=True)   # left to a shrink's clamp, the thumb stays put
             scroll.at_end = False   # nor sent to its end by a resize as it lands (ConversationScroll, #200)
@@ -933,6 +932,14 @@ class Transcript(Widget, can_focus=False):
                 y = self._layout(width)[2][at] + scroll.scroll_y - starts[k]
                 scroll.scroll_to(y=y, animate=False, immediate=y <= scroll.max_scroll_y)   # or once laid out
                 return
+
+    def relaid(self) -> None:
+        """Its lines made again and drawn. A layout pass (the whole screen's: Screen._refresh_layout)
+        only if its height changed, as its box then does: a row click showing a thread of the
+        same height redraws the pane alone (#400)."""
+        self._laid = None
+        height = self.content_size.height
+        self.refresh(layout=not height or len(self._layout(self.size.width)[0]) != height)
 
     def _layout(self, width: int) -> tuple[list[Strip], list[str], list[int]]:
         """Each line as a strip and as text, and the line each block starts on."""
@@ -1019,8 +1026,7 @@ class Transcript(Widget, can_focus=False):
             self.warm = {k for k in self.warm if (k[0], k[1]) in self.blocks} | {key}
         scroll, before = self.parent, len(self._laid[1]) if self._laid else 0
         y = scroll.scroll_y if isinstance(scroll, VerticalScroll) else 0
-        self._laid = None   # at another width, laid out again, which asks for this one
-        self.refresh(layout=True)
+        self.relaid()   # at another width, laid out again, which asks for this one
         if y and before and y >= scroll.max_scroll_y - 1:   # read to its end: kept there (#200)
             self.call_after_refresh(scroll.scroll_end, animate=False)
         elif y and before:   # the reading place kept, in proportion if the doc's length changed
