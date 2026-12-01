@@ -45,7 +45,7 @@ the designs. Read the matching `.plan/` doc before changing a feature it covers.
   effort slider shows the level asked for until it lands (`WheelhouseApp.efforts`), and a doc
   save that lands after more typing keeps that typing (`doc_written`'s keep). Input stays synchronous: `settle` repaints
   the inbox as a key lands, so the keys behind it act on the same rows (#312). The tick waits for input: it skips its refresh within `tui.TICK_WAIT` of a key or click
-  and refreshes once input is quiet (`owed_tick`, #401). The tick skips
+  and refreshes once input is quiet (`owed_tick`, #401), or once `tui.TICK_HOLD` has passed since its last refresh. The tick skips
   `paint_items` while `RemoteClient.version` (the sessions and inbox applied) and the app's
   state are as last painted.
 - `daemon.py`: the hub served over HTTP and SSE (`.plan/remote.md`), once per user on

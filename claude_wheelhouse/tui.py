@@ -131,10 +131,12 @@ LATE = 0.020
 SLOW_FPS = 1
 SLOW_HOLD = 2.0
 # the refresh tick waits for input (#401): it skips refresh_data within TICK_WAIT seconds of a key
-# or click, and refreshes once that long has passed without one. A module pane's hook (each_pane)
+# or click, and refreshes once that long has passed without one, or once TICK_HOLD has passed since
+# its last refresh, so typing on never leaves the inbox stale for long. A module pane's hook (each_pane)
 # that takes over PANE_SLOW seconds is logged to app.log beside the database, at most once a
 # PANE_SLOW_EVERY seconds for each pane and hook
 TICK_WAIT = 0.3
+TICK_HOLD = 2.0
 PANE_SLOW = 0.020
 PANE_SLOW_EVERY = 60.0
 # a doc block (doc_blocks) longer than this is rendered on a thread (Transcript._layout): a
@@ -5715,6 +5717,7 @@ class WheelhouseApp(App):
         self.animating = True   # whether it runs: paused while unfocused with nothing busy (pace)
         self.input_at = -REST   # when the last key, click or pointer move came: the animation rests after it (frame_due)
         self.pressed_at = -TICK_WAIT   # when the last key or click came: the refresh waits after it (tick)
+        self.refreshed_at = self.wall()   # when the tick last refreshed: typing on holds it off at most TICK_HOLD (tick)
         self.tick_owed = None   # the timer of a refresh the tick skipped for input, due once it goes quiet (tick)
         self.pane_slow_said: dict[tuple[str, str], float] = {}   # when each pane's hook was last logged as slow (each_pane)
         self.frame_period = 0.0   # seconds between animate's timer's fires (frame_due)
@@ -6443,14 +6446,16 @@ class WheelhouseApp(App):
         timer can still fire while the app shuts down, and there is nothing left to paint."""
         if not self.landing and self.screen_stack:
             self.paint_title()   # the daemon out of reach, said even while the animation rests
-            quiet = self.wall() - self.pressed_at
-            if quiet < TICK_WAIT:   # a key or click just came: refreshed once input is quiet (#401)
+            now = self.wall()
+            quiet = now - self.pressed_at
+            if quiet < TICK_WAIT and now - self.refreshed_at < TICK_HOLD:   # a key or click just came: refreshed once input is quiet (#401)
                 if self.tick_owed is None:
                     self.tick_owed = self.after(TICK_WAIT - quiet, self.owed_tick)
             else:
                 if self.tick_owed is not None:
                     self.tick_owed.stop()
                     self.tick_owed = None
+                self.refreshed_at = now
                 self.refresh_data()
         if self.helper is not None:
             self.helper.idle()   # its claude stopped after helper.IDLE quiet seconds

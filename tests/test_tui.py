@@ -4642,6 +4642,7 @@ def mouse(kind, x=0, y=0):
     (["move 0.0", "tick 0.125"], [0.125], "a pointer move: the tick goes on"),
     (["key 0.0", "tick 0.125", "key 0.1875", "due", "due"], [0.4375], "typing on: put off until a quiet TICK_WAIT"),
     (["key 0.0", "tick 0.125", "tick 1.125", "due"], [1.125], "the next tick refreshes first: the owed one dropped"),
+    (["key 1.875", "tick 2.0"], [2.0], "typing on for TICK_HOLD since the last refresh: the tick refreshes anyway"),
 ])
 async def test_the_tick_waits_for_input(store, sid, monkeypatch, steps, refreshed, desc):
     """#401: the refresh tick skips refresh_data within TICK_WAIT of a key or click, and
