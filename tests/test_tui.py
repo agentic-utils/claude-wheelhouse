@@ -2913,6 +2913,7 @@ async def test_typing_survives_refresh_ticks_even_when_items_arrive_above(store,
         await pilot.click("#answer")
         await pilot.press(*"SQL")
         port = store.post_item(sid, "question", "which port?")   # sorts into the list during typing
+        await pilot.pause(tui.TICK_WAIT)   # a pause in the typing: the tick waits for one (#401)
         for _ in range(2):
             clock.tick(app)
             await pilot.pause()
@@ -4626,6 +4627,77 @@ async def test_the_animation_yields(store, sid, monkeypatch, steps, drawn, desc)
             app.frame_due()
             got.append(len(frames) > n)
         assert got == drawn, desc
+
+
+def mouse(kind, x=0, y=0):
+    """A pointer event at a screen cell, button 1."""
+    return kind(None, x, y, 0, 0, button=1, shift=False, meta=False, ctrl=False, screen_x=x, screen_y=y)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("steps, refreshed, desc", [
+    (["tick 0.0"], [0.0], "no input: the tick refreshes"),
+    (["key 0.0", "tick 0.125", "due"], [0.25], "a key: the tick skips, and refreshes once input is quiet"),
+    (["click 0.0", "tick 0.125", "due"], [0.25], "a click: the same"),
+    (["move 0.0", "tick 0.125"], [0.125], "a pointer move: the tick goes on"),
+    (["key 0.0", "tick 0.125", "key 0.1875", "due", "due"], [0.4375], "typing on: put off until a quiet TICK_WAIT"),
+    (["key 0.0", "tick 0.125", "tick 1.125", "due"], [1.125], "the next tick refreshes first: the owed one dropped"),
+])
+async def test_the_tick_waits_for_input(store, sid, monkeypatch, steps, refreshed, desc):
+    """#401: the refresh tick skips refresh_data within TICK_WAIT of a key or click, and
+    refreshes once input has been quiet that long, so the data is never left stale. TICK_WAIT
+    a binary fraction here, so the times add up exactly."""
+    monkeypatch.setattr(tui, "TICK_WAIT", 0.25)
+    at, timers, got = [100.0], [], []
+    monkeypatch.setattr(WheelhouseApp, "wall", staticmethod(lambda: at[0]))
+    app = WheelhouseApp(store)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        monkeypatch.setattr(app, "refresh_data", lambda: got.append(at[0] - 100.0))
+
+        def after(delay, callback):
+            timer = SimpleNamespace(due=at[0] + delay, callback=callback, stopped=False)
+            timer.stop = lambda: setattr(timer, "stopped", True)
+            timers.append(timer)
+            return timer
+        monkeypatch.setattr(app, "after", after)
+        inputs = {"key": lambda: events.Key("x", "x"), "click": lambda: mouse(events.MouseDown),
+                  "move": lambda: mouse(events.MouseMove)}
+        for step in steps:
+            what, _, when = step.partition(" ")
+            if what == "due":   # the owed refresh's timer fires, if one is set
+                live = [t for t in timers if not t.stopped]
+                if live:
+                    at[0] = live[0].due
+                    live[0].stopped = True
+                    live[0].callback()
+                continue
+            at[0] = 100.0 + float(when)
+            if what == "tick":
+                app.tick()
+            else:
+                await app.on_event(inputs[what]())
+        assert got == refreshed, desc
+        assert not [t for t in timers if not t.stopped], f"{desc}: no refresh still owed"
+
+
+@pytest.mark.parametrize("took, said_before, logged, desc", [
+    (0.010, None, False, "under PANE_SLOW: nothing logged"),
+    (0.030, None, True, "over PANE_SLOW: a line naming the pane, hook and time"),
+    (0.030, 10.0, False, "over, but logged for this pane and hook within PANE_SLOW_EVERY"),
+    (0.030, 61.0, True, "over, and last logged longer ago than PANE_SLOW_EVERY"),
+])
+def test_a_slow_pane_hook_is_logged(store, monkeypatch, took, said_before, logged, desc):
+    """#401: each_pane times every module pane's hook, and a slow one is named in app.log."""
+    monkeypatch.setattr(tui.time, "monotonic", lambda: 1000.0)
+    app = WheelhouseApp(store)
+    if said_before is not None:
+        app.pane_slow_said[("prs", "tick")] = 1000.0 - said_before
+    app.pane_timed(SimpleNamespace(id="prs"), "tick", took)
+    log = app.ctx.state_dir / "app.log"
+    lines = log.read_text().splitlines() if log.exists() else []
+    assert len(lines) == logged, desc
+    assert not logged or lines[0].endswith(f"slow pane: prs tick took {took * 1000:.0f} ms"), desc
 
 
 def cells(strip) -> list[tuple]:

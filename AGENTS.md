@@ -44,7 +44,8 @@ the designs. Read the matching `.plan/` doc before changing a feature it covers.
   as `Reading` at once and is swapped for the dialog when it lands (`open_after_read`). The
   effort slider shows the level asked for until it lands (`WheelhouseApp.efforts`), and a doc
   save that lands after more typing keeps that typing (`doc_written`'s keep). Input stays synchronous: `settle` repaints
-  the inbox as a key lands, so the keys behind it act on the same rows (#312). The tick skips
+  the inbox as a key lands, so the keys behind it act on the same rows (#312). The tick waits for input: it skips its refresh within `tui.TICK_WAIT` of a key or click
+  and refreshes once input is quiet (`owed_tick`, #401). The tick skips
   `paint_items` while `RemoteClient.version` (the sessions and inbox applied) and the app's
   state are as last painted.
 - `daemon.py`: the hub served over HTTP and SSE (`.plan/remote.md`), once per user on
@@ -293,7 +294,7 @@ and `transcripts.py` the transcripts the core's and the stats module's tests wri
 
 The state directory is the database's: `~/.local/state/claude-wheelhouse/`, or the
 directory of `WHEELHOUSE_DB`. It holds `wheelhouse.db` (WAL), `daemon.token`,
-`daemon.lock`, `daemon.log`, `launch.log`, the tutorial's scratch directory, and
+`daemon.lock`, `daemon.log`, `launch.log`, `app.log` (the app's slow spots, `pane_timed`), the tutorial's scratch directory, and
 `hosts/<id>.log`, each SDK host's output (SDK mode, experimental). A module
 that keeps files of its own gets it as `api.Context.state_dir`. Environment variables:
 `WHEELHOUSE_DB`, `WHEELHOUSE_PORT` and the other settings' variables (`features.given`),
