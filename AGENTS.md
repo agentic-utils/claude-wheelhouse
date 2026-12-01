@@ -73,7 +73,8 @@ the designs. Read the matching `.plan/` doc before changing a feature it covers.
   replaces Textual's partial update so a few cells cost a few cells; the session list's eyes
   and dots are drawn by small windows over its cells, `tui.RowCells`, which copy what the list
   draws beneath them, so a frame never draws the list's rows, and which the pointer passes
-  through, `repaint.get_widget_at`), and the gap
+  through, `repaint.get_widget_at`; a pointer move with a newer one queued behind it is dropped,
+  `repaint.move_replaced`, #403), and the gap
   after which the app says what happened meanwhile, `away_hours()` (`AWAY_HOURS`; 2 by default, 0 for off), and how long a
   completed inbox item stays in sight, `autocleanse_minutes()` (`AUTOCLEANSE_MINUTES`; 5 by default, 0 for off; tests run with
   it off, conftest, and set `app.autocleanse`), and the nice level launched sessions run at,
