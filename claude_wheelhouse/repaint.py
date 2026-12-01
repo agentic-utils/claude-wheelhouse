@@ -18,10 +18,17 @@ the same widget, front to back. Textual is pinned (pyproject), so these track it
 It also lets a widget be drawn without being pointed at: one with `pass_through` set is passed
 over when the pointer's widget is looked up (mouse events, hover, tooltips, a click's cell), so
 the widget beneath gets them, as if it weren't there. The session list's eyes are drawn by such
-windows over its cells (tui.RowCells)."""
+windows over its cells (tui.RowCells).
+
+And a pointer move waiting behind a newer one is dropped (#403): Textual handles every MouseMove
+in turn, and a list draws its hovered row again for each, so a quick sweep queued 5 ms of work a
+move. Only a move with another queued straight after it goes, so the last move of a sweep or a
+drag always arrives, and a press or release between two moves keeps both."""
 from typing import Callable, Iterable
 
+from textual import events
 from textual._compositor import ChopsUpdate, Compositor
+from textual.message import Message
 from textual.errors import NoWidget
 from textual.geometry import Region
 from textual.strip import Strip
@@ -31,6 +38,7 @@ from rich.control import Control
 
 TEXTUAL = Compositor.render_partial_update, ChopsUpdate.render_segments   # Textual's own, which these stand in for
 WIDGET_AT, WIDGETS_AT = Compositor.get_widget_at, Compositor.get_widgets_at   # Textual's own, which these stand in for
+MOVE_REPLACED = events.MouseMove.can_replace   # Textual's own (never replaced), which move_replaced stands in for
 
 
 def _touched(compositor: Compositor, regions: Iterable[Region]) -> Iterable[tuple[Region, Region, list[Strip]]]:
@@ -144,9 +152,15 @@ def get_widget_at(self: Compositor, x: int, y: int):
     raise NoWidget(f"No widget under screen coordinate ({x}, {y})")
 
 
+def move_replaced(self: events.MouseMove, message: Message) -> bool:
+    """`MouseMove.can_replace`: a move is dropped when the message queued next is a newer move."""
+    return isinstance(message, events.MouseMove)
+
+
 def install() -> None:
-    """Swap in the partial update and the pointer's lookup above (idempotent)."""
+    """Swap in the partial update, the pointer's lookup and the moves' coalescing above (idempotent)."""
     Compositor.render_partial_update = render_partial_update
     ChopsUpdate.render_segments = render_segments
     Compositor.get_widget_at = get_widget_at
     Compositor.get_widgets_at = get_widgets_at
+    events.MouseMove.can_replace = move_replaced

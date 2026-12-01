@@ -5,7 +5,9 @@ import inspect
 import re
 
 import pytest
+from textual import events
 from textual._compositor import ChopsUpdate, Compositor
+from textual.message_pump import MessagePump
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.geometry import Region
@@ -166,6 +168,8 @@ async def test_focus_moves_in_the_app_update_the_screen_as_textual_does(store, s
     (Compositor.visible_widgets.fget, "6eddec5f271628f7", "Compositor.visible_widgets, which repaint._touched reads"),
     (Compositor._regions_to_spans, "af3b73d8e34fb8b9", "Compositor._regions_to_spans, which render_partial_update calls"),
     (App.call_from_thread, "aa17a9a327d207d8", "App.call_from_thread, which tui's WheelhouseApp.post_soon follows"),
+    (repaint.MOVE_REPLACED, "6c05883585f1dd53", "MouseMove.can_replace, replaced"),
+    (MessagePump._process_messages_loop, "8b26d5edccbb994f", "MessagePump._process_messages_loop, which drops what can_replace says"),
 ])
 def test_the_textual_code_repaint_stands_in_for_is_unchanged(original, digest, desc):
     """repaint.py replaces two of Textual's methods and leans on its internals (Compositor's
@@ -175,3 +179,46 @@ def test_the_textual_code_repaint_stands_in_for_is_unchanged(original, digest, d
     got = hashlib.sha256(inspect.getsource(original).encode()).hexdigest()[:16]
     assert got == digest, f"{desc} changed in this Textual: re-check claude_wheelhouse/repaint.py against it, then update the digest to {got}"
     assert ChopsUpdate.render_segments is repaint.render_segments, "repaint installed"
+
+
+class Pointer(Static):
+    """A widget that keeps the pointer events it handles, in order."""
+    def __init__(self):
+        super().__init__("x")
+        self.got: list[str] = []
+
+    def on_mouse_move(self, event: events.MouseMove) -> None:
+        self.got.append(f"move {event.x}")
+
+    def on_mouse_down(self, event: events.MouseDown) -> None:
+        self.got.append("down")
+
+
+def pointer(kind, x: int, button: int = 0):
+    return kind(None, x, 0, 0, 0, button=button, shift=False, meta=False, ctrl=False, screen_x=x, screen_y=0)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("posted, handled, desc", [
+    (["move 1", "move 2", "move 3"], ["move 3"], "a sweep: only the last move queued is handled"),
+    (["move 1", "move 2", "down", "move 3", "move 4"], ["move 2", "down", "move 4"],
+     "a press between moves: the move before it and the last move both kept"),
+    (["move 1"], ["move 1"], "a lone move: handled"),
+])
+async def test_a_pointer_move_behind_a_newer_one_is_dropped(posted, handled, desc):
+    """#403: MouseMove.can_replace (repaint.move_replaced) drops a move that has another queued
+    straight after it, so a sweep costs one hover drawn, and a drag still gets its last move."""
+    class One(App):
+        def compose(self) -> ComposeResult:
+            yield Pointer()
+
+    app = One()
+    async with app.run_test() as pilot:
+        widget = app.query_one(Pointer)
+        await pilot.pause()
+        widget.got.clear()
+        for what in posted:   # queued together, as the driver posts them, before the app handles any
+            kind, _, x = what.partition(" ")
+            app.post_message(pointer(events.MouseMove, int(x)) if kind == "move" else pointer(events.MouseDown, 0, 1))
+        await pilot.pause()
+        assert widget.got == handled, desc
