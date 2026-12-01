@@ -1114,7 +1114,7 @@ of `WHEELHOUSE_DB`, if you set it):
 - `daemon.token`, `daemon.lock` and `daemon.log`: the daemon's secret, the lock that says
   one is running (and its pid), and its output.
 - `launch.log`: each tab launch, with any error from `cmd.exe` or `wt.exe`.
-- `app.log`: the app's slow spots, such as a module pane that took over 20 ms to refresh.
+- `app.log`: the app's slow spots, such as a module pane that took over 20 ms to refresh, and every 300 ticks (about five minutes) a `loop lag` line: how late the event loop ran its 1 s tick, as a p95 and max.
 - `claude-wheelhouse-tutorial/`: the tutorial's scratch directory.
 
 The sessions' conversations stay where Claude Code keeps them, in `~/.claude/projects`,

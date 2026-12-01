@@ -2,6 +2,9 @@
 Detail rendered once a burst of arrows rests and off the loop, a stale render never
 landing, an idle tick that paints nothing, and the animation's frame rates."""
 import asyncio
+import json
+import os
+from pathlib import Path
 
 import pytest
 from textual import events
@@ -248,3 +251,112 @@ async def test_autocleanse_waits_for_the_next_row_due_not_one_kept_past_its_time
         assert ("T1" in shown) == bool(selected), desc
         left = (app.cleanse_due - datetime.now(timezone.utc)).total_seconds()
         assert 150 < left < 190, f"{desc}: due in {left:.0f} s"
+
+
+@pytest.mark.parametrize("gaps, logged, desc", [
+    ([1.0] * 5, "p95 0 ms, max 0 ms over 5 ticks", "on time: no lag"),
+    ([1.0] * 18 + [1.25, 3.0], "p95 2000 ms, max 2000 ms over 20 ticks", "the worst of twenty is the p95"),
+    ([1.0] * 95 + [1.5] * 5, "p95 500 ms, max 500 ms over 100 ticks", "five late in a hundred: the p95"),
+    ([0.97, 1.03], "p95 30 ms, max 30 ms over 2 ticks", "early counts as none"),
+    ([], None, "no gap yet: nothing logged"),
+])
+def test_the_loops_lag_is_logged_as_a_p95(tmp_path, gaps, logged, desc):
+    """#405: the 1 s tick's lateness, a line in app.log with its p95 and max."""
+    lag, at = tui.LoopLag(tmp_path / "app.log"), 100.0
+    lag.fired(at)
+    for gap in gaps:
+        at += gap
+        lag.fired(at)
+    lag.write()
+    text = (tmp_path / "app.log").read_text() if (tmp_path / "app.log").exists() else None
+    assert (text and text.split(" loop lag: ")[1].strip()) == logged, desc
+
+
+def test_the_loops_lag_is_logged_every_lag_every_ticks(tmp_path, monkeypatch):
+    monkeypatch.setattr(tui, "LAG_EVERY", 3)
+    lag = tui.LoopLag(tmp_path / "app.log")
+    for at in range(8):
+        lag.fired(float(at))
+    assert (tmp_path / "app.log").read_text().count("loop lag") == 2, "a line each 3 gaps: 7 gaps, two lines"
+
+
+@pytest.mark.parametrize("owed, counted, desc", [
+    (False, [5.0], "the timer's tick: counted to the loop's lag"),
+    (True, [], "an owed refresh's tick (owed_tick, #401): not counted, as it isn't the timer's"),
+])
+def test_only_the_timers_ticks_count_to_the_loops_lag(store, monkeypatch, owed, counted, desc):
+    app = WheelhouseApp(store)
+    monkeypatch.setattr(WheelhouseApp, "wall", staticmethod(lambda: 5.0))
+    fired = []
+    monkeypatch.setattr(app.loop_lag, "fired", fired.append)
+    app.tick(owed=owed)
+    assert fired == counted, desc
+
+
+# The pty bench (.plan/385-bench, #385): the real app in a pseudo-terminal against a seeded
+# daemon, timed from the bytes a terminal sends to the output that shows them taken. Slow (about
+# three minutes) and timing-bound, so it runs only with WHEELHOUSE_LAG_BENCH=1: a shared CI
+# runner's timings are noise. WHEELHOUSE_LAG_BENCH_ARGS adds ptybench.py's own arguments, as
+# "--core 13 --load 1". Budgets are p95s in ms (#405): about two and a half times the worst p95 of
+# three runs (unpinned; everything on one core; the app on one core with a busy loop), so a
+# noisy run passes and a slip of several times fails.
+BENCH = Path(__file__).resolve().parent.parent / ".plan" / "385-bench"
+BENCH_ITEMS, BENCH_EVENTS = 1000, 12
+BUDGETS = {
+    "key": 750, "burst_key": 600, "hover": 600, "click": 900, "click_detail": 2000,
+    "arrow": 300, "arrow_detail": 350, "dialog": 1500, "close": 900, "pin": 2000,
+}
+benched = pytest.mark.skipif(not os.environ.get("WHEELHOUSE_LAG_BENCH"), reason="the pty bench: WHEELHOUSE_LAG_BENCH=1")
+
+
+@pytest.fixture(scope="module")
+def bench(tmp_path_factory) -> dict:
+    """One bench run's summary, by metric: a scratch home seeded (seed.py), its own daemon on a
+    free port, the app's layout read (layout.py), then ptybench.py's phases."""
+    import socket
+    import subprocess
+    import sys
+    import time
+    root = tmp_path_factory.mktemp("bench")
+    home = root / "home"
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("WHEELHOUSE_DB", "WHEELHOUSE_SESSION_ID", "WHEELHOUSE_TOKEN", "VIRTUAL_ENV")}
+    env.update(HOME=str(home), WHEELHOUSE_DB=str(home / "state" / "wheelhouse.db"), WHEELHOUSE_PORT=str(port),
+               PYTHONPATH=str(BENCH.parent.parent))
+    py = lambda *argv, **kw: subprocess.run([sys.executable, *map(str, argv)], env=env, check=True,   # noqa: E731
+                                            capture_output=True, text=True, timeout=600, **kw).stdout
+    sleeper = subprocess.Popen(["sleep", "100000"], start_new_session=True)   # the seeded sessions' live process
+    daemon = None
+    try:
+        py(BENCH / "seed.py", home, sleeper.pid, BENCH_ITEMS)
+        daemon = subprocess.Popen([sys.executable, "-m", "claude_wheelhouse", "daemon", "--port", str(port)], env=env,
+                                  start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        token = home / "state" / "daemon.token"
+        for _ in range(100):
+            if token.exists() and token.stat().st_size:
+                break
+            time.sleep(0.2)
+        time.sleep(1)
+        (root / "layout.json").write_text(py(BENCH / "layout.py", f"http://127.0.0.1:{port}", token))
+        py(BENCH / "ptybench.py", root / "layout.json", root / "out.json", "--n", BENCH_EVENTS,
+           "--daemon-pid", daemon.pid, "--phases", "hover,click,arrow,dialog,pin,key,burst",
+           *os.environ.get("WHEELHOUSE_LAG_BENCH_ARGS", "").split())   # say "--core 13 --load 1": ptybench.py's own
+        summary = json.loads((root / "out.json").read_text())["summary"]
+        print(json.dumps({k: v.get("p95") for k, v in summary.items()}))   # the measured p95s, with -s or -rA
+        return summary
+    finally:
+        for p in (daemon, sleeper):
+            if p is not None:
+                p.kill()
+                p.wait()
+
+
+@benched
+@pytest.mark.parametrize("metric, budget", list(BUDGETS.items()))
+def test_the_pty_benchs_phases_stay_within_their_budgets(bench, metric, budget):
+    """#405: each phase's p95, end to end in a pty, within its budget, and nothing missed."""
+    got = bench[metric]
+    assert not got["missed"] and got["p95"] <= budget, f"{metric}: {got} against a p95 budget of {budget} ms"

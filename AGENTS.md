@@ -294,7 +294,7 @@ and `transcripts.py` the transcripts the core's and the stats module's tests wri
 
 The state directory is the database's: `~/.local/state/claude-wheelhouse/`, or the
 directory of `WHEELHOUSE_DB`. It holds `wheelhouse.db` (WAL), `daemon.token`,
-`daemon.lock`, `daemon.log`, `launch.log`, `app.log` (the app's slow spots, `pane_timed`), the tutorial's scratch directory, and
+`daemon.lock`, `daemon.log`, `launch.log`, `app.log` (the app's slow spots, `pane_timed`, and the loop's lag, `LoopLag`), the tutorial's scratch directory, and
 `hosts/<id>.log`, each SDK host's output (SDK mode, experimental). A module
 that keeps files of its own gets it as `api.Context.state_dir`. Environment variables:
 `WHEELHOUSE_DB`, `WHEELHOUSE_PORT` and the other settings' variables (`features.given`),
