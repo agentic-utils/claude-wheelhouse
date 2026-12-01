@@ -1,4 +1,4 @@
-<!-- fact sheet stamp: version 304, 2026-12-01T21:48:01Z, source f7a8f64f9fb4f424 (make facts restamps it: AGENTS.md) -->
+<!-- fact sheet stamp: version 307, 2026-12-01T22:06:53Z, source 300b04b28f21ee43 (make facts restamps it: AGENTS.md) -->
 # Wheelhouse fact sheet
 
 What the helper chat knows before any question. The guide below is written by hand; the
@@ -371,7 +371,7 @@ The app's command line args (make args). Give them to make run in ARGS, for exam
 - Alt+Q asks the wheelhouse how to do something: a chat that answers from its help and its source, through Haiku on your own Claude Code login.
 - The helper chat moved from Alt+G, which opens Gemini on some desktops, to Alt+Q (Q for question).
 - After an update, the tour shows only what's new, pane by pane, with no demo; Esc ends it at any time, and after quitting mid-tour, Alt+T or the title bar's badge resumes it.
-- A pressed button (Compact, Interrupt, Relaunch, Park, Fork...) stays off, dark grey, until what it started has finished, or for 30 seconds with no word from the session.
+- A pressed button (Compact, Interrupt, Relaunch, Park, Fork...) looks busy, its caption dimmed beside a moving mark, until what it started has finished, or for 30 seconds with no word from the session.
 - Pin any inbox item (📌, a click on its first column or Alt+P) and clearing the inbox leaves it; docs come pinned.
 - A doc has a thread of its own: comment on it below the doc (split) or on a Thread tab (tabbed); Ctrl+L switches the two, Ctrl+PgUp and Ctrl+PgDn the tabs.
 - An inbox item's ref is coloured by its kind (a task green, a question yellow, a decision purple, a PR light blue), and resting the pointer on a row, there or in the session list, shows it in full.

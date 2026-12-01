@@ -164,9 +164,9 @@ FEATURES: tuple[Feature, ...] = (
                  "time, and after quitting mid-tour, Alt+T or the title bar's badge resumes it.",
             tip="After an update, the badge in the title bar (Alt+T) offers just what's new."),
     Feature("busy-buttons", UNRELEASED, "send",
-            note="A pressed button (Compact, Interrupt, Relaunch, Park, Fork...) stays off, dark grey, until what it "
-                 "started has finished, or for 30 seconds with no word from the session.",
-            tip="A pressed button stays dark grey until what it started has finished."),
+            note="A pressed button (Compact, Interrupt, Relaunch, Park, Fork...) looks busy, its caption dimmed beside "
+                 "a moving mark, until what it started has finished, or for 30 seconds with no word from the session.",
+            tip="A pressed button looks busy (dimmed, with a moving mark) until what it started has finished."),
     Feature("pins", UNRELEASED, "inbox",
             note="Pin any inbox item (📌, a click on its first column or Alt+P) and clearing the inbox leaves it; "
                  "docs come pinned.",
