@@ -1194,12 +1194,17 @@ def assert_one_current(app, desc):
                                                         else hint(sends)], f"{desc}: the hint"
     assert [p.display for p in app.screen.query(PermissionButtons)] == [asking], f"{desc}: the permission buttons"
     if not thread:
-        buttons = [(b.id, str(b.label), b.disabled, b.display) for b in app.conversation_buttons.query(Button)]
+        buttons = [as_shown(b) for b in app.conversation_buttons.query(Button)]
         expect = app.controls(next((x for x in app.sessions if x["id"] == current), None))
         assert buttons == expect, f"{desc}: the conversation buttons"
-        buttons = [(b.id, str(b.label), b.disabled, b.display) for b in app.session_buttons.query(Button)]
+        buttons = [as_shown(b) for b in app.session_buttons.query(Button)]
         expect = app.lifecycle_buttons(next((x for x in app.sessions if x["id"] == current), None))
         assert buttons == expect, f"{desc}: the lifecycle buttons, only those that apply (#62)"
+
+
+def as_shown(b: Button) -> tuple:
+    """A button as show_button was given it: (id, caption, state, shown), busy as tui.BUSY (#404)."""
+    return b.id, getattr(b, "caption", str(b.label)), tui.BUSY if b.has_class("busy") else b.disabled, b.display
 
 
 LIVE: set[str] = set()   # the sessions the tests below say are running; the rest are dead
@@ -5551,13 +5556,55 @@ async def test_stop_and_forget_pending_keeps_its_choice(store, tmp_path, monkeyp
     app = WheelhouseApp(store)
     async with app.run_test(size=(180, 40)) as pilot:
         await pick(app, pilot, sid)
-        assert app.session_buttons.query_one("#end", Button).disabled, f"{desc}: off while it's asked (#107)"
+        assert app.session_buttons.query_one("#end", Button).has_class("busy"), f"{desc}: busy while it's asked (#107, #404)"
         now[0] = tui.BUSY_FOR
         app.refresh_data()
         await pilot.pause()
         await pilot.click("#end")
         await pilot.pause()
         assert isinstance(app.screen, Choice), f"{desc}: on again after BUSY_FOR"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("how, desc", [
+    ("click", "a click on it"),
+    ("key", "its key"),
+    ("enter", "Enter with it focused"),
+])
+async def test_a_busy_button_looks_busy_not_off_and_says_so(store, tmp_path, monkeypatch, how, desc):
+    """#404: a button whose action is under way is on, its caption dimmed beside a mark that
+    moves (a step each refresh), its tooltip saying so; a press, however made, says it's still
+    under way and does nothing more. Back to its own look once it lands."""
+    from claude_wheelhouse import liveness
+    monkeypatch.setattr(liveness, "status", lambda s, waking=False: "live")
+    sid = store.create_session(str(tmp_path), name="asked")
+    store.request(sid, "end")
+    now = [0.0]
+    monkeypatch.setattr(tui.Press, "now", staticmethod(lambda: now[0]))
+    app = WheelhouseApp(store)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pick(app, pilot, sid)
+        notes = []
+        app.notify = lambda message, **kw: notes.append(message)
+        end = app.session_buttons.query_one("#end", Button)
+        caption = end.caption
+        assert end.has_class("busy") and not end.disabled, f"{desc}: busy, not off"
+        assert str(end.label)[:-1] == f"{caption} " and str(end.label)[-1] in tui.BUSY_MARKS, f"{desc}: {end.label}"
+        assert end.tooltip == tui.BUSY_TIP and end.styles.text_opacity < 1, f"{desc}: dimmed, the tooltip says so"
+        if how == "click":
+            await pilot.click("#end")
+        elif how == "key":
+            await app.action_press("end")
+        else:
+            end.focus()
+            await pilot.press("enter")
+        await pilot.pause()
+        assert notes[-1:] == [f"{caption}: still under way"] and not isinstance(app.screen, Choice), desc
+        now[0] = tui.BUSY_FOR
+        app.refresh_data()
+        await pilot.pause()
+        assert not end.has_class("busy") and str(end.label) == caption, f"{desc}: its own look again"
+        assert end.tooltip == tui.BUTTONS["end"], f"{desc}: its own tooltip again"
 
 
 @pytest.mark.anyio
@@ -6104,7 +6151,7 @@ async def test_shell_opens_a_quick_shell(store, tmp_path, monkeypatch, how, sele
 @pytest.mark.parametrize("busy, during, keys, pressed, said, desc", [
     (None, None, ["enter"], ["relaunch"], None, "Enter presses the first that applies, on the session clicked"),
     (None, None, ["down", "enter"], ["park"], None, "Down moves to the next"),
-    ("relaunch", None, ["enter"], ["park"], None, "a busy button greyed, as under the list, and passed over"),
+    ("relaunch", None, ["enter"], ["park"], None, "a busy button, as under the list, passed over"),
     (None, "relaunch", ["enter"], ["park"], None, "a button going busy while it's open greys there at the next refresh"),
     (None, "stale", [], [], "Relaunch: still under way", "a choice gone busy since: said, not pressed"),
     (None, None, ["escape"], [], None, "Esc closes it, pressing nothing"),
@@ -6132,7 +6179,7 @@ async def test_right_click_on_a_session_opens_its_menu(store, sid, clock, busy, 
             app.press(sid, "relaunch")
             clock.tick(app)
             await pilot.pause()
-            assert menu.query_one("#menu-relaunch", Button).disabled, f"{desc}: greyed in the menu too"
+            assert menu.query_one("#menu-relaunch", Button).has_class("busy"), f"{desc}: busy in the menu too"
         if during == "stale":
             menu.action_answer("relaunch")
             await pilot.pause()
@@ -10357,7 +10404,7 @@ async def test_a_compacting_session_shows_it(store, tmp_path, monkeypatch, size)
         store.set_activity(sid, "compacting: collecting notes")
         await again()
         compact = app.query_one("#compact", Button)
-        assert compact.disabled, f"{size}: Compact off while compacting"
+        assert compact.has_class("busy"), f"{size}: Compact busy while compacting"
         assert sid in sessions.eyes and sid in sessions.blue, f"{size}: its eye sweeps, blue"
         assert any(EYE_BLUE[0] in str(sp.style) for sp in tui.cylon(0, colours=EYE_BLUE).spans), size
         assert "dim" not in str(table.get_row(q1)[-1].spans), f"{size}: its rows undimmed"
@@ -10384,7 +10431,7 @@ async def test_a_compacting_session_shows_it(store, tmp_path, monkeypatch, size)
         store.move_compaction(sid, cid, "completed")
         store.set_activity(sid, "idle · compacted")
         await again()
-        assert not compact.disabled and sid not in sessions.blue, f"{size}: all back to normal"
+        assert not compact.has_class("busy") and sid not in sessions.blue, f"{size}: all back to normal"
         assert sent() == ["now, please"], f"{size}: the held one goes as the cycle ends"
         assert [d["body"] for d in store.drafts(sid)] == ["the second"], f"{size}: the queued one waits for Send"
         app.screen.set_focus(None)

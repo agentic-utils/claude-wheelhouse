@@ -2172,8 +2172,8 @@ HELD_BUTTONS: weakref.WeakKeyDictionary[Widget, dict[str, Button]] = weakref.Wea
 WIDE_CAPTION = 12   # cells a lifecycle button's caption has in the session pane's three-column grid
 
 
-def show_button(root: Widget, button_id: str, label: str, disabled: bool, shown: bool = True) -> None:
-    """A button's caption and state, wherever it lives under root."""
+def show_button(root: Widget, button_id: str, label: str, disabled: bool | str, shown: bool = True) -> None:
+    """A button's caption and state (look), wherever it lives under root."""
     held = HELD_BUTTONS.setdefault(root, {})
     button = held.get(button_id)
     if button is None:
@@ -2181,12 +2181,44 @@ def show_button(root: Widget, button_id: str, label: str, disabled: bool, shown:
         if button is None:   # the app's first refresh can come before the buttons mount
             return
         held[button_id] = button
-    if str(button.label) != label:
-        button.label = label
-        # a caption past a grid cell's room (Stop & Forget) spans two, as Mode does
-        button.set_class(len(label) > WIDE_CAPTION, "wide")
-    button.disabled = disabled
+    look(button, label, disabled)
     button.display = shown
+
+
+BUSY = "busy"   # a button's state (look) while its action is under way (#404): neither on nor off
+# the busy mark: a step each time the button is shown, so each refresh (the 1 s tick), no timer of its own
+BUSY_MARKS = "⠋⠙⠸⠴⠦⠇"
+BUSY_TIP = "Still under way: it comes back once that lands"
+
+
+def look(button: Button, label: str, state: bool | str) -> None:
+    """A button's caption and state: off (True, it doesn't apply: dark grey), busy (BUSY, its
+    action under way, #404: on, its caption dimmed with a mark beside it that moves, and its
+    tooltip and a press, a click or a key, saying it's still under way: BusyButton), or on (False)."""
+    busy = state == BUSY
+    if busy != button.has_class("busy"):
+        button.set_class(busy, "busy")
+        if busy:
+            button.idle_tip, button.tooltip = button.tooltip, BUSY_TIP
+        else:
+            button.tooltip = getattr(button, "idle_tip", button.tooltip)
+    button.caption = label
+    shown = f"{label} {BUSY_MARKS[int(time.monotonic()) % len(BUSY_MARKS)]}" if busy else label
+    if str(button.label) != shown:
+        button.label = shown
+        # a caption past a grid cell's room (Stop & Forget) spans two, as Mode does; the mark never counts
+        button.set_class(len(label) > WIDE_CAPTION, "wide")
+    button.disabled = state is True
+
+
+def busied(busy: bool) -> bool | str:
+    """A busy button's state for look: BUSY while its action is under way, else on."""
+    return BUSY if busy else False
+
+
+def usable(button: Button) -> bool:
+    """Whether a button shows and can act now: neither off nor busy (look)."""
+    return button.display and not button.disabled and not button.has_class("busy")
 
 
 BUSY_FOR = 30   # seconds a pressed button stays off for want of word from its session (#107)
@@ -2445,7 +2477,21 @@ class ConversationScroll(VerticalScroll, can_focus=False):
         self.app.focus_answer()
 
 
-class BarButton(Button):
+class BusyButton(Button):
+    """A button that can look busy (look, #404): pressed then, by a click, Enter or its key
+    (action_press), it says its action is still under way and does nothing more."""
+
+    def press(self) -> Self:
+        if self.has_class("busy"):
+            self.say_busy()
+            return self
+        return super().press()
+
+    def say_busy(self) -> None:
+        self.app.notify(f"{getattr(self, 'caption', self.label)}: still under way", severity="warning")
+
+
+class BarButton(BusyButton):
     """A button of the inbox or a full-screen item, the panes' and the bars': a Tab stop
     (tab_stops) that a click doesn't focus, so a click leaves the answer box, and what's
     typed, where it was (#77)."""
@@ -4876,7 +4922,8 @@ class SessionMenu(Dialog):
         with Vertical(id="dialog"):
             yield Label(Text(self.heading), classes="dialog-title")
             for id_, caption, disabled, shown in self.buttons:
-                button = Button(caption, id=f"menu-{id_}", disabled=disabled, compact=True, tooltip=self.tip(id_))
+                button = BusyButton(caption, id=f"menu-{id_}", compact=True, tooltip=self.tip(id_))
+                look(button, caption, disabled)
                 button.display = shown
                 yield button
 
@@ -4893,8 +4940,8 @@ class SessionMenu(Dialog):
         """The first that applies from the at'th button on, else the last before it: the
         first as the menu opens, a neighbour as the one focused goes off (#128), not the top."""
         menu = list(self.query(Button))
-        after = [b for b in menu[at:] if b.display and not b.disabled]
-        if enabled := after or [b for b in reversed(menu[:at]) if b.display and not b.disabled]:
+        after = [b for b in menu[at:] if usable(b)]
+        if enabled := after or [b for b in reversed(menu[:at]) if usable(b)]:
             self.set_focus(enabled[0])
 
     def paint(self, buttons: list[tuple[str, str, bool, bool]]) -> None:
@@ -4903,7 +4950,7 @@ class SessionMenu(Dialog):
         menu, was = list(self.query(Button)), self.focused
         for id_, caption, disabled, shown in buttons:
             show_button(self, f"menu-{id_}", caption, disabled, shown)
-        if was in menu and (was.disabled or not was.display):   # Textual's own refocus goes to the top
+        if was in menu and not usable(was):   # Textual's own refocus goes to the top
             self.focus_first(menu.index(was))
         elif self.focused is None:
             self.focus_first()
@@ -5618,14 +5665,17 @@ class WheelhouseApp(App):
     #session-info-pane Grid Button {{ width: 1fr; min-width: 0; padding: 0; background: #4d4d4d; color: #ffffff; }}
     #session-info-pane Grid Button:hover {{ background: #5e5e5e; }}
     #session-info-pane Grid Button.-active {{ background: #6e6e6e; }}
-    /* every button off, whatever keeps it off (it doesn't apply, nothing to send, its action
-       under way: #107): dark grey, black text, both at full strength (not Textual's faded
+    /* every button off, whatever keeps it off (it doesn't apply, nothing to send: #107;
+       one under way looks busy instead, #404): dark grey, black text, both at full strength (not Textual's faded
        disabled look, which blends them into what's behind), its tall borders (a dialog's)
        the same grey, so it keeps its size; a one-row (compact) button has none */
     Button:disabled, #session-info-pane Grid Button:disabled {{ background: {OFF}; color: #000000;
         text-opacity: 100%; opacity: 100%; }}
     Button.-style-default:disabled {{ border-top: tall {OFF}; border-bottom: tall {OFF}; }}
     Button.-style-default.-textual-compact:disabled {{ border: none; }}
+    /* a button whose action is under way (look, #404): on, its colours its own, its caption
+       dimmed beside the busy mark, so "under way" doesn't read as "doesn't apply" */
+    Button.busy {{ text-opacity: 55%; }}
     #session-steps-rows {{ height: auto; max-height: 60vh; }}
     #conversation-buttons #mode, #session-buttons Button.wide {{ column-span: 2; }}
     #dialog {{ width: 80; max-width: 100%; height: auto; max-height: 100%; overflow-y: auto; padding: 1 2;
@@ -6352,8 +6402,9 @@ class WheelhouseApp(App):
             if self.current_session() != sid or not showing(button):   # since the menu opened
                 self.notify(f"{label} no longer applies to this session", severity="warning")
             elif button.disabled:
-                busy = button_id in self.busy_buttons(next((x for x in self.sessions if x["id"] == sid), s))
-                self.notify(f"{label}: " + ("still under way" if busy else "nothing to do"), severity="warning")
+                self.notify(f"{label}: nothing to do", severity="warning")
+            elif button.has_class("busy"):   # since the menu opened
+                button.say_busy()
             else:
                 button.press()
         menu = SessionMenu(sid, self.display_name(s), self.session_menu_buttons(s),
@@ -6386,7 +6437,7 @@ class WheelhouseApp(App):
         hosted = runner(s) == "sdk" and self.running(s["id"]) and not s["shell"]
         return [(id_, str(caption), disabled, shown) for id_, caption, disabled, shown
                 in self.lifecycle_buttons(s) + self.controls(s)] + \
-            [("handover", HANDOVER, "handover" in self.busy_buttons(s), hosted)]   # the menu's alone (#257)
+            [("handover", HANDOVER, busied("handover" in self.busy_buttons(s)), hosted)]   # the menu's alone (#257)
 
     def right_click(self, event: events.MouseDown) -> None:
         """Copies the selection in a pane, else in the box clicked (or focused); with none,
@@ -8544,11 +8595,11 @@ class WheelhouseApp(App):
         caption = {verb: VERBS.get((state, verb), ("", False))[0] for verb in ("relaunch", "park", "end")}
         busy = self.busy_buttons(s)
         return [("rename", "Rename", False, state == "active"),
-                ("relaunch", caption["relaunch"], "relaunch" in busy, True),
-                ("park", "Park", "park" in busy, state != "parked"),
-                ("end", caption["end"], "end" in busy, True),
-                ("model", "Model", "model" in busy, hosted and self.client.sdk),
-                ("fork", "Fork", "fork" in busy, True)]
+                ("relaunch", caption["relaunch"], busied("relaunch" in busy), True),
+                ("park", "Park", busied("park" in busy), state != "parked"),
+                ("end", caption["end"], busied("end" in busy), True),
+                ("model", "Model", busied("model" in busy), hosted and self.client.sdk),
+                ("fork", "Fork", busied("fork" in busy), True)]
 
     def state(self, s) -> str:
         """A session's state (hub.VERBS): active, available or parked."""
@@ -8574,7 +8625,7 @@ class WheelhouseApp(App):
         return [("mode", *mode_, True), ("send", f"Send ({n})", not n, not dead),
                 # Interrupt also while a host's session is blue but not running (a Relaunch stopping it,
                 # its launch starting): it aborts the operation (#249). Shell (#257) is no operation: always on
-                *[(b, b.capitalize(), b in busy, hosted or b == "interrupt" and runner(s) == "sdk" and bool(operating(s)))
+                *[(b, b.capitalize(), busied(b in busy), hosted or b == "interrupt" and runner(s) == "sdk" and bool(operating(s)))
                   for b in ("interrupt", "compact")], ("shell", "Shell", False, True)]
 
     def busy_buttons(self, s) -> set[str]:
@@ -8774,7 +8825,7 @@ class WheelhouseApp(App):
                 show_button(row, "run-command", "Run", command["status"] == "running")
         compacting = s is not None and "compact-now" in self.busy_buttons(s)
         for row in compact_rows:
-            show_button(row, "compact-now", "Compact", compacting, not waiting)
+            show_button(row, "compact-now", "Compact", busied(compacting), not waiting)
         show_button(bar, "send-all", f"Send all ({total})", not total)
         if s is not None and runner(s) == "sdk":
             bar.activity("in a shell tab" if s["shell"] else (s["activity"] or "") if self.running(s["id"]) else "")
@@ -10772,9 +10823,9 @@ class WheelhouseApp(App):
             whose = "the item in context" if button_id in ("allow", "always", "deny") else "this session"
             self.notify(f"{button.label} doesn't apply to {whose}", severity="warning")
         elif button.disabled:
-            whose = self.current_session() if button_id in dict(LIFECYCLE).values() else self.bar_session(self.screen)
-            busy = whose is not None and button_id in self.busy_buttons(self.row(whose))
-            self.notify(f"{button.label}: " + ("still under way" if busy else "nothing to do"), severity="warning")
+            self.notify(f"{button.label}: nothing to do", severity="warning")
+        elif button.has_class("busy"):
+            button.say_busy()   # as a click on it says (BusyButton)
         elif isinstance(button, RadioButton):
             button.value = True   # a then-choice: pressed in its set
         else:

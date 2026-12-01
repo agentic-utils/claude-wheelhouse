@@ -524,12 +524,14 @@ session.
   a tooltip saying what it does: its lifecycle (Rename on a running session, Relaunch
   (Unpark on a parked one), Forget (Stop & Forget on a running one) and Fork on any, and Park on one
   that isn't parked), then its
-  conversation (Mode, and Send on one that isn't dead), and Shell on any. A button that's off, whatever the reason, is
-  dark grey with black text. One you press stays off until what it started has finished: Interrupt
+  conversation (Mode, and Send on one that isn't dead), and Shell on any. A button that doesn't apply is
+  dark grey with black text. One you press looks busy until what it started has finished: its caption
+  dimmed, with a small mark beside it that moves each second, and a click, its key or its tooltip
+  says it's still under way. Interrupt
   until the session is interrupted, Compact until it's compacted (Compact on the question suggesting it,
   until that question closes), Handover until the tab has it, Model until the session runs on the new
   one, Relaunch and Unpark until it's running again, Park until it's parked, Forget until it's gone,
-  Fork until the fork is made or fails. With no word from the session in 30 seconds it comes back on
+  Fork until the fork is made or fails. With no word from the session in 30 seconds it comes back
   and says so. New (`Alt+N`), Adopt (`Alt+A`, a list of the sessions on disk you can adopt) and
   Relaunch all (`Alt+Shift+L`) act on no one session, so they're keys in the footer. Ctrl+S, Ctrl+T and the
   hint under the answer box act on or describe the same session (with none selected, the highlighted item's).
@@ -769,7 +771,7 @@ double-click opens it full screen as `Enter` on its inbox row does, nor on a ful
 item, where it goes back as `Esc` does; a double-click on a link or button there does that
 link's or button's job), `Ctrl+A` in the answer box selects its text (in the item list it marks the finished rows; in a doc opened
 full screen it selects the whole doc), and `Ctrl+C` copies the selection (through the terminal, which Windows Terminal supports). Right-click on a session in the session list selects it and opens a menu of
-its buttons (greyed as they are under the list; Esc or a click outside closes it); on a PR in the PRs pane, a menu of its
+its buttons (greyed or busy as they are under the list; Esc or a click outside closes it); on a PR in the PRs pane, a menu of its
 actions (of every PR marked, if it is one). Elsewhere right-click does as a
 terminal's does: it copies the selection, or with nothing selected pastes the clipboard
 into the answer box under the pointer (or the focused one). Under WSL the paste reads the
