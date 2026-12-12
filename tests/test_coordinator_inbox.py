@@ -185,6 +185,14 @@ def test_an_approval_is_used_once(store, sid, coord):
     assert store.item(sid, "T2")["dismissed"] is None, "a second tidy needs a fresh yes"
 
 
+def test_a_tidy_that_clears_nothing_keeps_the_approval(store, sid, coord):
+    store.post_item(sid, "task", "under way", status="running")
+    ok = answered(store, coord)
+    as_session(store, coord)
+    assert mcp_server.tidy({"demo": ["T1", "T9"]}, ok).splitlines()[-1] == f"{ok} kept: nothing was cleared"
+    assert store.item(coord, ok)["status"] == "answered", "the yes is not spent on a no-op"
+
+
 def test_tidy_does_what_delete_does_and_skips_the_rest(store, sid, coord):
     store.post_item(sid, "task", "done with", status="done")                      # T1: dismissed
     store.post_item(sid, "task", "kept", status="done", pinned=True)              # T2: pinned, skipped

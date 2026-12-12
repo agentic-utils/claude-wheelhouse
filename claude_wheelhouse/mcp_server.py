@@ -634,8 +634,8 @@ def tidy_skip(item, kin: list) -> str | None:
     return "finished already" if standing(item) == "finished" else None
 
 
-def tidy_one(s, refs: list[str]) -> str:
-    """tidy for one session: what it cleared and what it skipped, and why."""
+def tidy_one(s, refs: list[str]) -> tuple[str, int]:
+    """tidy for one session: what it cleared and what it skipped, and why, and how many it cleared."""
     sid, done, skipped = s["id"], [], []
     rows = _store.items(sid)
     for given in dict.fromkeys(r.strip().lstrip("#") for r in refs if r.strip()):
@@ -661,7 +661,7 @@ def tidy_one(s, refs: list[str]) -> str:
     name = hub.display_name(s)
     return "; ".join(part for part in (f"tidied {len(done)} in {name}: {', '.join(done)}" if done
                                        else f"tidied nothing in {name}",
-                                       f"skipped {', '.join(skipped)}" if skipped else "") if part)
+                                       f"skipped {', '.join(skipped)}" if skipped else "") if part), len(done)
 
 
 @coordinator_tool
@@ -670,14 +670,16 @@ def tidy(items: dict[str, list[str]], approval: str) -> str:
     key does: a settled task or subagent, a doc or PR dismissed, a question or decision closed,
     an item's children with it. items: each session's name or id, with the refs of its items to
     clear, only those in the groups the person approved. approval: the ref of your own tidy-up
-    question, which the person must have answered. It is used once: tidy closes it, so the next
-    tidy needs a fresh yes. Never touched, and listed as skipped: a pinned item, a question still
+    question, which the person must have answered. It is used once: once tidy has cleared
+    anything it closes it, so the next tidy needs a fresh yes. Never touched, and listed as skipped: a pinned item, a question still
     open, one with an open question under it, and a task or subagent not yet settled."""
     ref = approved_by(approval)
     if not items:
         raise ValueError("items must name a session and its refs to clear")
     targets = [(named(session), refs) for session, refs in items.items()]   # every name checked before any clears
-    said = [tidy_one(s, refs) for s, refs in targets]
+    said, cleared = zip(*[tidy_one(s, refs) for s, refs in targets])
+    if not sum(cleared):   # a no-op spends no yes
+        return "\n".join(said) + f"\n{ref} kept: nothing was cleared"
     _store.update_item(_sid, ref, status="closed")
     return "\n".join(said) + f"\n{ref} closed: a next tidy needs a fresh yes"
 
