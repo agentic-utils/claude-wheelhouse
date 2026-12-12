@@ -297,7 +297,10 @@ class InboxLog:
                 [key for key, at in self.removed.items() if at > v])
 
 
-INBOX_ROWS = ("SELECT i.*, s.name AS session_name, s.parked AS session_parked FROM items i "
+# flag_why: why the coordinator flagged the item for the person (#413, Store.flag), else NULL; a
+# flag's change touches the item (store.touch), so a delta carries it
+INBOX_ROWS = ("SELECT i.*, s.name AS session_name, s.parked AS session_parked, (SELECT f.why FROM flags f "
+              "WHERE f.session_id = i.session_id AND f.ref = i.ref LIMIT 1) AS flag_why FROM items i "
               "JOIN sessions s ON s.id = i.session_id")
 
 
@@ -604,6 +607,7 @@ class Daemon:
         hub.refresh()
         hub.read_contexts()
         hub.keep_warm()
+        hub.digest_coordinator()
         hub.tell_context()
         hub.watch_agents()
         hub.fetch_usage()

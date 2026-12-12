@@ -7164,7 +7164,10 @@ class WheelhouseApp(App):
         awaiting a reply, or its session dead (#268). Kept as the table holds them
         (plain), so fill finds an unchanged row's cells the very ones it shows."""
         key = (it["session_id"], it["ref"])
-        on = (row_values(it), nested, names.get(key[0], ""), key in queued, key in processing, key in awaiting, dead)
+        # another session's, in the coordinator's inbox (#413): flagged, its title prefixed with its session's name
+        other = bool(self.filter_sid) and key[0] != self.filter_sid
+        on = (row_values(it), nested, names.get(key[0], ""), key in queued, key in processing, key in awaiting, dead,
+              other)
         if (kept := self.cells_kept.get(key)) is not None and kept[0] == on:
             return kept[1]
         # an unfinished item of any kind with an answer waiting to be sent shows as queued, and one
@@ -7189,6 +7192,8 @@ class WheelhouseApp(App):
                 and key not in awaiting:   # a doc's replies the person hasn't seen (store._said)
             shown = Text(f"{fresh} new", style=DECISION)
         pin = Text(PIN) if pinned(it) else Text(UNPINNED, style="dim")
+        if other:
+            title = Text.assemble((f"{names.get(key[0], '') or key[0][:8]}: ", "bold"), title)
         if nested is None:
             cells = (pin, name, ref_text(it, dim=where != "active"), shown, title)
         elif nested == CHILD:   # under its parent, as a subagent is under its session's name
@@ -7998,6 +8003,10 @@ class WheelhouseApp(App):
                 and (table := getattr(self, "items_table", None)) is not None \
                 and f"{self.selected[0]}|{self.selected[1]}" not in table.rows:
             blocks[0] = ("head", blocks[0][1] + " · *Hidden from the inbox*")   # picked by search, or a module (#273)
+        if not shown and not self.viewing and self.selected and self.selected[1] \
+                and (why := self.client.flag_why(*self.selected)):   # the coordinator's reason (#413)
+            at = 1 if blocks and blocks[0][0] == "head" else 0
+            blocks = [*blocks[:at], ("note", f"_Flagged by the coordinator: {why}_"), *blocks[at:]]
         if editor is not None:
             blocks = editor.shown_in(blocks, self.detail.doc_path, gone, self.detail.doc_mtime)
         # a compaction's art over the conversation, not in it (#287, #324)
@@ -10464,9 +10473,12 @@ class WheelhouseApp(App):
     def bar_session(self, screen) -> str | None:
         """The session in context on a screen, which its keys, buttons, hint and activity line
         all act on or describe: the thread's, else the followed session, highlighted in the
-        session list (D20), or with none selected the selected item's (focus_sid)."""
+        session list (D20), or with none selected the selected item's (focus_sid). In the
+        coordinator's inbox, a flagged item's selected: its own session's, as if followed (#413)."""
         if boxed(screen):
             return screen.sid
+        if self.filter_sid and self.selected and self.selected[1] and self.selected[0] != self.filter_sid:
+            return self.selected[0]
         return self.focus_sid()
 
     def bar_item(self, screen) -> tuple[str, str] | None:

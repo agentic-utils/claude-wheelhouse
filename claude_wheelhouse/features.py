@@ -103,6 +103,8 @@ AUTOCLEANSE_KEY = "AUTOCLEANSE_MINUTES"
 AUTOCLEANSE_MINUTES = 5.0
 _autocleanse_minutes: str | None = None   # set by the command line (set_autocleanse_minutes)
 SESSION_DIR_KEY = "SESSION_DIR"
+COORDINATOR_KEY = "COORDINATOR_EVERY"
+COORDINATOR_EVERY = 5.0
 GITLAB_CA_KEY = "GITLAB_CA_CERT"
 NICE_FLAG = "--nice"   # run's alone: a tab starts with a fresh environment (nice_level)
 NICE_KEY = "NICE"
@@ -367,6 +369,25 @@ def session_dir() -> Path:
         return path
     _say(f"claude-wheelhouse: {where} is {value!r}, not a directory: new sessions start in {default}")
     return default
+
+
+def coordinator_every() -> float:
+    """The least time between two of the coordinator's activity digests (#413), in minutes:
+    WHEELHOUSE_COORDINATOR_EVERY, else COORDINATOR_EVERY= in the install directory's .env, else
+    the user's, else 5. A number of 0 or more, fractions allowed (0: no digests); anything else
+    is said once, on stderr, and taken as 5."""
+    if (setting := given(None, "", COORDINATOR_KEY)) is None:
+        return COORDINATOR_EVERY
+    value, where = setting
+    try:
+        minutes = float(value)
+    except ValueError:
+        minutes = -1.0
+    if minutes >= 0 and minutes != float("inf"):
+        return minutes
+    _say(f"claude-wheelhouse: {where} is {value!r}, not a number of minutes: the coordinator's digests come "
+         "at most every 5")
+    return COORDINATOR_EVERY
 
 
 def set_nice(level: str) -> None:

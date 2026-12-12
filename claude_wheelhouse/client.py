@@ -26,7 +26,7 @@ from urllib.parse import quote
 
 from . import adopt, api, auth, docroots, features, fingerprint, fork, plan_usage, served, transcript_usage, tutorial
 from .hub import RUNNING, Done, Event, Hub, host_context, requested
-from .store import NOTES_SEEN, TOUR_AT, SessionGone
+from .store import NOTES_SEEN, TOUR_AT, SessionGone, inbox_rank, is_coordinator, standing
 
 TIMEOUT = 10        # seconds a request may take to be answered (a launch, Relaunch all)
 # a module's route (call_module): longer than the daemon waits on one (daemon.MODULE_WAIT, 10 s), so its 504 is heard
@@ -95,6 +95,7 @@ class LocalClient(Hub):
         sessions' context notices, subagents, the account's usage."""
         self.read_contexts()
         self.keep_warm()
+        self.digest_coordinator()
         self.tell_context()
         self.watch_agents()
         self.fetch_usage()
@@ -118,9 +119,18 @@ class LocalClient(Hub):
         return self.store.session(sid)
 
     def inbox(self, sid: str | None) -> Inbox:
+        """Every unparked session's items, or one session's; the coordinator's with the items
+        it has flagged from the others (#413, Store.flagged)."""
         processing = self.store.processing()
         queued = {(m["session_id"], m["item_ref"]) for m in self.store.drafts()}
-        return Inbox(self.store.items(sid), processing, queued, self.store.awaiting())
+        items = self.store.items(sid)
+        if sid and is_coordinator(self.store.session(sid)):
+            items = sorted(items + self.store.flagged(sid), key=lambda r: inbox_rank(r, processing))
+        return Inbox(items, processing, queued, self.store.awaiting())
+
+    def flag_why(self, sid: str, ref: str) -> str | None:
+        """Why the coordinator flagged an item for the person, None if it hasn't (#413)."""
+        return self.store.flag_why(sid, ref)
 
     def item(self, sid: str, ref: str):
         return self.store.item(sid, ref)
@@ -883,11 +893,21 @@ class RemoteClient:
     # the inbox and what it opens
 
     def inbox(self, sid: str | None) -> Inbox:
-        """As store.items has it: every unparked session's items, or one session's."""
+        """As LocalClient.inbox has it: every unparked session's items, or one session's; the
+        coordinator's with the items it has flagged (flag_why), but those finished (#413)."""
         self.catch_up()
-        items = [it for it in self.items
-                 if (it["session_id"] == sid if sid else not it["session_parked"])]
+        if sid and is_coordinator(self.session(sid)):
+            items = [it for it in self.items if it["session_id"] == sid
+                     or (it.get("flag_why") is not None and standing(it) != "finished")]
+        else:
+            items = [it for it in self.items
+                     if (it["session_id"] == sid if sid else not it["session_parked"])]
         return self.sets._replace(items=items)
+
+    def flag_why(self, sid: str, ref: str) -> str | None:
+        """Why the coordinator flagged an item for the person, None if it hasn't (#413)."""
+        item = self.item(sid, ref)
+        return item and item.get("flag_why")
 
     def item(self, sid: str, ref: str):
         self.catch_up()

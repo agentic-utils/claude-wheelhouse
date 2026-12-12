@@ -439,6 +439,11 @@ FEATURES: tuple[Feature, ...] = (
             note="New session's Coordinator box starts the coordinator: a session in the wheelhouse that reads every "
                  "other session's items and conversation and relays your word to them, labelled as from it for you. "
                  "It heads the session list in bold, and never touches a repo or owns a PR. At most one."),
+    Feature("coordinator-inbox", UNRELEASED, ADVANCED, when="sdk",
+            note="The coordinator's inbox shows the items it flags for you from other sessions, under their "
+                 "session's name with its reason in Detail, to answer or delete in place. It tidies other "
+                 "sessions' inboxes only once you answer its question approving it, and a digest of what changed "
+                 "wakes it at most every 5 minutes (COORDINATOR_EVERY)."),
 
 )
 
