@@ -579,33 +579,55 @@ def send_queue(session: str) -> str:
     return "; ".join(e.text for e in done.notices) or "nothing queued for that session"
 
 
-def asked_by(asked: int):
-    """close_session's check: asked is the id of the person's own message in this (the
-    coordinator's) session, sent in their own words (Store.person_said's rule). ValueError
-    saying what's wrong."""
+def asked_by(asked: int, what: str = "close"):
+    """close_session's and park_sessions' check: asked is the id of the person's own message in
+    this (the coordinator's) session, sent in their own words (Store.person_said's rule).
+    ValueError saying what's wrong."""
     m = _store.message(_sid, asked)
     if m is None or m["kind"] is not None:
         raise ValueError(f"asked must be the id of the person's own message in your session asking for this "
-                         f"close; {asked} isn't one")
+                         f"{what}; {asked} isn't one")
 
 
-def close_one(s) -> str:
-    """close_session for one session: what happened, in a line."""
-    name = hub.display_name(s)
-    if hub.requested(s) == "end":
-        return f"{name}: already asked to stop & forget"
+VERB = {"end": "stop & forget", "park": "park"}   # act_on's lines, by request
+
+
+def act_on(s, what: str, compact: bool = False) -> str:
+    """close_session (what "end", as Stop & Forget) or park_sessions (what "park", as Park) for
+    one session: what happened, in a line. A running one is asked, as Hub.ask asks it, so it
+    runs its own steps first; one not running is forgotten or parked at once (hub.force)."""
+    name, verb = hub.display_name(s), VERB[what]
+    if hub.requested(s) == what:
+        return f"{name}: already asked to {verb}"
     try:
-        if liveness.status(s) in hub.RUNNING:   # it runs its own session-end steps
-            _store.request(s["id"], "end", cycle=not hub.needs_relaunch(s))   # as Hub.ask
-            return f"{name}: asked to stop & forget"
-        done = hub.force(_store, s["id"], "end")
+        if liveness.status(s) in hub.RUNNING:
+            if compact and (runner(s) != "sdk" or s["shell"]):   # as Hub.ask: compaction isn't offered there
+                return f"{name}: runs in a terminal tab, where compaction isn't offered: park it without compact"
+            _store.request(s["id"], what, compact, cycle=not hub.needs_relaunch(s))   # as Hub.ask
+            return f"{name}: asked to {verb}" + (", then compact" if compact else "")
+        if what == "park" and s["parked"]:
+            return f"{name}: parked already"
+        done = hub.force(_store, s["id"], what)
     except SessionGone:
         return f"{name}: forgotten already"
     except Refused as e:   # busy: an operation under way
         return f"{name}: {e}"
     if not done.ok:
         return f"{name}: " + "; ".join(e.text for e in done.notices)
-    return f"{name}: forgotten ({state_of(s)}: nothing to stop)"
+    return f"{name}: {'forgotten' if what == 'end' else 'parked'} ({state_of(s)}: nothing to stop)"
+
+
+def targets(sessions: list[str], asked: int, what: str) -> list:
+    """The sessions close_session or park_sessions acts on, each named once: asked checked
+    (asked_by), and every name resolved before any is acted on. Never the coordinator itself."""
+    asked_by(asked, what)
+    if not sessions:
+        raise ValueError("sessions must name at least one session")
+    me = _store.session(_sid)   # named() never finds it: say why rather than "no other session"
+    if any(n.strip() in (_sid, hub.display_name(me)) or (len(n.strip()) >= 8 and _sid.startswith(n.strip()))
+           for n in sessions):
+        raise ValueError(f"you can't {what} yourself: the person {what}s the coordinator")
+    return list({s["id"]: s for s in map(named, sessions)}.values())
 
 
 @coordinator_tool
@@ -615,15 +637,19 @@ def close_session(sessions: list[str], asked: int) -> str:
     steps first; one not running (parked or dead) is forgotten at once. Only those the person
     named. sessions: each one's name or id. asked: the id of the person's own message in your
     session that asked for this: its header says `(message N)`. One line per session."""
-    asked_by(asked)
-    if not sessions:
-        raise ValueError("sessions must name at least one session")
-    me = _store.session(_sid)   # named() never finds it: say why rather than "no other session"
-    if any(n.strip() in (_sid, hub.display_name(me)) or (len(n.strip()) >= 8 and _sid.startswith(n.strip()))
-           for n in sessions):
-        raise ValueError("you can't close yourself: the person closes the coordinator")
-    targets = list({s["id"]: s for s in map(named, sessions)}.values())   # every name checked before any closes
-    return "\n".join(close_one(s) for s in targets)
+    return "\n".join(act_on(s, "end") for s in targets(sessions, asked, "close"))
+
+
+@coordinator_tool
+def park_sessions(sessions: list[str], asked: int, compact: bool = False) -> str:
+    """Coordinator only. Park other sessions the person asked you to park, as their Park
+    button does: a running session is asked to park, so it runs its own park steps first;
+    one not running is parked at once; one parked already is left. Only those the person
+    named. sessions: each one's name or id. asked: the id of the person's own message in your
+    session that asked for this: its header says `(message N)`. compact: true to have each
+    running one compact once parked, only if the person asked for that (never for a terminal
+    tab's). One line per session."""
+    return "\n".join(act_on(s, "park", compact) for s in targets(sessions, asked, "park"))
 
 
 def other_item(session: str, ref: str):

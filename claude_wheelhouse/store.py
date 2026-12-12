@@ -144,7 +144,9 @@ DECISION_FIELDS = (("why", "Why"),)
 # daemon's activity digest turns, and the protocol text naming them. An older coordinator has none.
 # 35: the coordinator closes sessions and sends their queues (#416): close_session, send_queue,
 # send's now, message ids in its turns, and the protocol's rules on acting for the person.
-PROTOCOL_VERSION = 35
+# 36: the coordinator parks sessions the person names (#420): park_sessions, and the protocol rule
+# to use it. An older coordinator asks each session to park itself.
+PROTOCOL_VERSION = 36
 # the least time between two compactions a session asks for itself (request_compact), so a
 # confused one can't loop: seconds since its last accepted request
 MODEL_COMPACT_GAP = 30 * 60
@@ -164,6 +166,7 @@ MODES = ("queued", "immediate")
 RUNNERS = ("sdk", "tab")
 # a session's role (sessions.role, #413): the coordinator, at most one, always SDK-hosted
 COORDINATOR = "coordinator"
+COORDINATOR_NAME = "Coordinator"   # the coordinator's name, always (#420): never the person's, nor renamed
 # a message the coordinator sent a session for the person (messages.kind): labelled as from it
 FROM_COORDINATOR = "coordinator"
 DEFAULT_RUNNER = "tab"
@@ -819,6 +822,9 @@ class Store:
             # the old tutorial checklist's record (#78 stage 3): the tour keeps its own steps in the app
             db.execute("DELETE FROM settings WHERE key = ?", (RETIRED_TUTORIAL_SEEN,))
             db.execute("DELETE FROM settings WHERE key LIKE ? || '%'", (RETIRED_CUTOFF,))
+            # the coordinator is named Coordinator (#420): one made before then was named as typed
+            db.execute("UPDATE sessions SET name = ? WHERE role = ? AND name IS NOT ?",
+                       (COORDINATOR_NAME, COORDINATOR, COORDINATOR_NAME))
 
     @contextmanager
     def tx(self):
@@ -875,7 +881,8 @@ class Store:
                        effort: str | None = None, role: str | None = None) -> str:
         """A new session, or (with sid) an adopted one keeping its Claude session id. Its
         model and effort, if given, are launched with, chosen now; unset (adopted), Claude Code's own.
-        role: COORDINATOR for the coordinator (#413), refused while there is one already."""
+        role: COORDINATOR for the coordinator (#413), refused while there is one already, and
+        named COORDINATOR_NAME whatever name is given (#420)."""
         adopted = sid is not None
         sid = sid or str(uuid.uuid4())
         runner = runner or default_runner()
@@ -887,6 +894,8 @@ class Store:
             models.check_effort(effort)
         if role not in (None, COORDINATOR):
             raise ValueError(f"role must be {COORDINATOR} or none, not {role!r}")
+        if role == COORDINATOR:
+            name = COORDINATOR_NAME
         with self.tx() as db:
             if role and (other := db.execute("SELECT id, name FROM sessions WHERE role = ?", (role,)).fetchone()):
                 raise ValueError(f"there is a coordinator already, {other['name'] or other['id'][:8]}: "
@@ -1500,6 +1509,10 @@ class Store:
                      coalesce((SELECT max(i.created_at) FROM items i WHERE i.session_id = s.id), '')) AS last_at
                FROM sessions s ORDER BY s.created_at, s.rowid"""   # created_at ties: to the second
         )
+
+    def coordinator(self) -> sqlite3.Row | None:
+        """The coordinator's row (#413), running or not, if there is one."""
+        return self._one("SELECT * FROM sessions WHERE role = ?", (COORDINATOR,))
 
     def rename(self, sid: str, name: str) -> None:
         """A rename in the wheelhouse, the only place a session's name changes."""

@@ -436,7 +436,7 @@ FEATURES: tuple[Feature, ...] = (
                  "restart since) shows ⟳, needs relaunch, and Relaunch all (Alt+Shift+L) now stops and starts "
                  "it again too: so a pull, a restart and Relaunch all land every session on the new code."),
     Feature("coordinator", UNRELEASED, ADVANCED, when="sdk",
-            note="New session's Coordinator box starts the coordinator: a session in the wheelhouse that reads every "
+            note="The Coordinator starts by itself whenever there is none: a session in the wheelhouse that reads every "
                  "other session's items and conversation and relays your word to them, labelled as from it for you. "
                  "It heads the session list in bold, and never touches a repo or owns a PR. At most one."),
     Feature("coordinator-inbox", UNRELEASED, ADVANCED, when="sdk",
@@ -449,8 +449,8 @@ FEATURES: tuple[Feature, ...] = (
                  "all they start, so other work on the machine keeps the rest (Linux)."),
     Feature("coordinator-controls", UNRELEASED, ADVANCED, when="sdk",
             note="The coordinator sends its messages at once, whatever the session's send mode, sends a "
-                 "session's queue when you ask, and closes the sessions you ask it to close, as Stop & Forget "
-                 "does. It acts on a clear request without asking again, and asks the session that owns the "
+                 "session's queue when you ask, and closes or parks the sessions you ask it to, as Stop & Forget "
+                 "and Park do. It acts on a clear request without asking again, and asks the session that owns the "
                  "code for a control it lacks."),
 
 )

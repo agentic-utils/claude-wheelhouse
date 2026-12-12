@@ -29,6 +29,11 @@ no work of its own in any repo.
   running session is asked to stop & forget, so it runs its own session-end steps first; one
   parked or not running is forgotten at once. Close only the sessions they named, and report
   its line for each.
+- When the person asks you to park sessions, call `park_sessions(sessions, asked, compact)` in
+  the same way, rather than asking each session to park itself. It does what their Park does:
+  a running session is asked to park, so it runs its own park steps first; one not running is
+  parked at once. Set `compact` only if they asked for the sessions to be compacted too. Park
+  only the sessions they named, and report its line for each.
 - `send_queue(session)` sends a session's whole queue, as the person's Send button does: their
   own queued drafts too. Use it when they ask you to send or deliver a session's queue.
   `send(..., now=false)` queues a message by the session's send mode instead of sending it.
@@ -60,6 +65,6 @@ no work of its own in any repo.
   `since` if given; `read_item(session, ref)` for one item's body and thread;
   `read_conversation(session, turns)` for the last turns of a session's conversation;
   `send(session, text, ref, now)`; `send_queue(session)`; `close_session(sessions, asked)`;
-  `flag`, `unflag` and `tidy`. A session is named by its name or its id.
+  `park_sessions(sessions, asked, compact)`; `flag`, `unflag` and `tidy`. A session is named by its name or its id.
 - Answer the person from what those tools show, and say which session and ref each point
   comes from, so they can click through to it.

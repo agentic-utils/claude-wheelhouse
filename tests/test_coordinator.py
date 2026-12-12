@@ -7,11 +7,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from textual.widgets import Checkbox, DataTable, Input
+from textual.widgets import DataTable
 
-from claude_wheelhouse import features, host, launch, mcp_server, monitor, ordering, transcript, tui
-from claude_wheelhouse.hub import Hub
-from claude_wheelhouse.store import COORDINATOR, FROM_COORDINATOR, PRS_SINCE, is_coordinator
+from claude_wheelhouse import features, host, launch, mcp_server, models, monitor, ordering, transcript, tui
+from claude_wheelhouse.daemon import Daemon, hosts
+from claude_wheelhouse.hub import COORDINATOR_RETRY, Hub
+from claude_wheelhouse.store import COORDINATOR, COORDINATOR_NAME, FROM_COORDINATOR, PRS_SINCE, Store, is_coordinator
 from claude_wheelhouse.tui import BLANK, WheelhouseApp
 
 URL = "https://github.com/agentic-utils/claude-wheelhouse/pull/108"
@@ -32,7 +33,7 @@ def as_session(store, sid):
     (None, None, "", "ordinary sessions, as many as you like"),
     (COORDINATOR, None, "", "an ordinary session beside the coordinator"),
     (None, COORDINATOR, "", "the first coordinator"),
-    (COORDINATOR, COORDINATOR, "there is a coordinator already, one", "a second coordinator refused, naming the first"),
+    (COORDINATOR, COORDINATOR, "there is a coordinator already, Coordinator", "a second coordinator refused, naming the first"),
     (None, "boss", "role must be coordinator or none", "an unknown role refused"),
 ])
 def test_at_most_one_coordinator(store, tmp_path, first, second, refused, desc):
@@ -105,23 +106,78 @@ async def test_the_coordinator_row_is_first_and_bold(store, sid, tmp_path, parke
 
 
 @pytest.mark.anyio
-async def test_new_session_coordinator_box(store, tmp_path, monkeypatch):
+async def test_new_session_has_no_coordinator_box(store, monkeypatch):
+    """The coordinator starts by itself (#420): New session offers no box for one, in SDK mode too."""
     monkeypatch.setattr(features, "_flag", True)
-    launched = []
-    monkeypatch.setattr(launch, "open_session", lambda s, i, watch=None, may_tab=True: launched.append(s.session(i)))
-    monkeypatch.setenv("WHEELHOUSE_RUNNER", "tab")
     app = WheelhouseApp(store)
     async with app.run_test(size=(180, 40)) as pilot:
         await pilot.press("alt+n")
         await pilot.pause()
-        app.screen.query_one("#tab", Checkbox).value = True
-        app.screen.query_one("#coordinator", Checkbox).value = True
-        await pilot.pause()
-        assert app.screen.query_one("#cwd", Input).value == str(Path.home()), "it starts in the home directory"
-        assert app.screen.query_one("#tab", Checkbox).disabled, "a coordinator never runs in a tab"
-        await pilot.click("#launch")
-        await pilot.pause()
-    assert [(s["role"], s["runner"], s["cwd"]) for s in launched] == [(COORDINATOR, "sdk", str(Path.home()))]
+        assert app.screen.query("#tab"), "the dialog is open, in SDK mode"
+        assert not app.screen.query("#coordinator")
+
+
+# its name (#420)
+
+def test_coordinator_named_coordinator(store, tmp_path, db_file):
+    c = store.create_session(str(tmp_path), name="doug", role=COORDINATOR, runner="sdk")
+    other = store.create_session(str(tmp_path), name="doug")
+    assert [store.session(s)["name"] for s in (c, other)] == [COORDINATOR_NAME, "doug"], "named Coordinator, whatever typed"
+    with store.tx() as db:   # one made before #420
+        db.execute("UPDATE sessions SET name = 'doug' WHERE id = ?", (c,))
+    assert [Store(db_file).session(s)["name"] for s in (c, other)] == [COORDINATOR_NAME, "doug"], "renamed on open"
+    done = Hub(store, sdk=True).rename(c, "boss")
+    assert not done.ok and "always named Coordinator" in done.notices[0].text, "never renamed"
+    assert store.session(c)["name"] == COORDINATOR_NAME
+
+
+# started by itself (#420)
+
+@pytest.mark.parametrize("sdk, existing, started, desc", [
+    (True, None, True, "SDK mode, none: one started"),
+    (False, None, False, "SDK mode off: never"),
+    (True, "running", False, "one there already"),
+    (True, "parked", False, "one parked: left to Unpark, not a second"),
+])
+def test_keep_coordinator(store, tmp_path, monkeypatch, sdk, existing, started, desc):
+    launched = []
+    monkeypatch.setattr(launch, "open_session", lambda s, i, may_tab=True: launched.append(s.session(i)))
+    if existing:
+        c = store.create_session(str(tmp_path), role=COORDINATOR, runner="sdk")
+        store.set_parked(c, existing == "parked")
+    hub = Hub(store, sdk=sdk)
+    hub.keep_coordinator()
+    hub.keep_coordinator()   # again, as the next tick: never a second
+    assert sum(is_coordinator(s) for s in store.sessions()) == (1 if started or existing else 0), desc
+    if started:
+        s, = launched
+        model, effort = models.chosen(None, None)
+        assert (s["name"], s["role"], s["runner"], s["cwd"], s["brief"], s["model"], s["effort"]) == \
+            (COORDINATOR_NAME, COORDINATOR, "sdk", str(Path.home()), "", model, effort), desc
+    else:
+        assert launched == [], desc
+
+
+def test_keep_coordinator_failed_waits(store, monkeypatch, capsys):
+    """A start that fails is logged, and not tried again for COORDINATOR_RETRY seconds."""
+    tries = []
+    def refuse(*a, **k):
+        tries.append(1)
+        raise ValueError("the disk is full")
+    monkeypatch.setattr(store, "create_session", refuse)
+    hub = Hub(store, sdk=True)
+    for at in (0, 10, COORDINATOR_RETRY - 1, COORDINATOR_RETRY):
+        hub.keep_coordinator(at=at)
+    assert len(tries) == 2, "tried at 0, then not until the wait is over"
+    assert "couldn't start the coordinator (the disk is full)" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("coordinate, desc", [(True, "the daemon main runs"), (False, "a test's daemon")])
+def test_daemon_tick_starts_coordinator(store, monkeypatch, coordinate, desc):
+    monkeypatch.setattr(launch, "open_session", lambda *a, **k: None)
+    d = Daemon(store, hosts("127.0.0.1", 7428), "token", inline=True, sdk=True, coordinate=coordinate)
+    d.tick()
+    assert [s["name"] for s in store.sessions() if is_coordinator(s)] == ([COORDINATOR_NAME] if coordinate else []), desc
 
 
 # its tools
@@ -134,6 +190,7 @@ CALLS = [
     ("send", {"session": "demo", "text": "hi"}),
     ("send_queue", {"session": "demo"}),
     ("close_session", {"sessions": ["demo"], "asked": 1}),
+    ("park_sessions", {"sessions": ["demo"], "asked": 1}),
     ("flag", {"session": "demo", "ref": "T1", "why": "it blocks a merge"}),
     ("unflag", {"session": "demo", "ref": "T1"}),
     ("tidy", {"items": {"demo": ["T1"]}, "approval": "Q1"}),
@@ -442,7 +499,7 @@ def test_close_session_takes_several_and_never_itself(store, sid, coord, tmp_pat
     monkeypatch.setattr(mcp_server.liveness, "status", lambda s, **kw: "live" if s["id"] == other else "dead")
     asked = said_by_person(store, coord)
     as_session(store, coord)
-    for me in ("coord", coord, coord[:8]):
+    for me in (COORDINATOR_NAME, coord, coord[:8]):
         with pytest.raises(Exception, match="you can't close yourself"):
             mcp_server.close_session(["demo", me], asked)
     with pytest.raises(Exception, match="no other session named 'nobody'"):
@@ -450,3 +507,50 @@ def test_close_session_takes_several_and_never_itself(store, sid, coord, tmp_pat
     assert store.session(sid) is not None, "a bad name closes nothing"
     said = mcp_server.close_session(["demo", "other", sid], asked)
     assert said.splitlines() == ["demo: forgotten (dead: nothing to stop)", "other: asked to stop & forget"], said
+
+
+@pytest.mark.parametrize("status, how, parked, op, compact, said, forced, asked_to_park, desc", [
+    ("live", "tab", False, None, False, "demo: asked to park", False, True, "running: asked, so it runs its own steps"),
+    ("live", "sdk", False, None, True, "demo: asked to park, then compact", False, True, "hosted: compact once parked"),
+    ("live", "tab", False, None, True, "demo: runs in a terminal tab, where compaction isn't offered", False, False,
+     "a tab: compact refused, as Park's"),
+    ("dead", "tab", False, None, False, "demo: parked (dead: nothing to stop)", True, False, "dead: parked at once"),
+    ("dead", "tab", True, None, False, "demo: parked already", False, False, "parked already: left"),
+    ("live", "tab", False, "park", False, "demo: already asked to park", False, True, "asked already: said so"),
+    ("live", "tab", False, "end", False, "demo: demo is busy", False, False, "running and busy: refused"),
+    ("dead", "tab", False, "end", False, "demo: demo is busy", False, False, "not running and busy: refused"),
+])
+def test_park_sessions_does_what_park_does(store, sid, coord, monkeypatch, status, how, parked, op, compact, said,
+                                           forced, asked_to_park, desc):
+    monkeypatch.setattr(mcp_server.liveness, "status", lambda s, **kw: status)
+    stopped = []   # Park's forced path: its stop is guarded, a no-op on a process gone
+    monkeypatch.setattr(Hub, "stop_process", staticmethod(lambda s: stopped.append(s["id"]) or False))
+    store.set_runner(sid, how)
+    store.set_parked(sid, parked)
+    if op:
+        store.request(sid, op)
+    asked = said_by_person(store, coord, "park demo")
+    as_session(store, coord)
+    assert mcp_server.park_sessions(["demo"], asked, compact).startswith(said), desc
+    assert stopped == ([sid] if forced else []), f"{desc}: stopped only on the forced path"
+    row = store.session(sid)
+    assert bool(row["parked"]) == (parked or forced), desc
+    assert bool(row["park_requested_at"]) == asked_to_park, desc
+    assert bool(row["park_compact"]) == (asked_to_park and compact), desc
+
+
+def test_park_sessions_needs_the_persons_ask_and_never_itself(store, sid, coord, tmp_path, monkeypatch):
+    other = store.create_session(str(tmp_path), name="other")
+    monkeypatch.setattr(mcp_server.liveness, "status", lambda s, **kw: "live" if s["id"] == other else "dead")
+    as_session(store, coord)
+    with pytest.raises(Exception, match="asking for this park; .* isn't one"):
+        mcp_server.park_sessions(["demo"], said_by_person(store, coord, kind=FROM_COORDINATOR))
+    asked = said_by_person(store, coord, "park demo and other")
+    for me in (COORDINATOR_NAME, coord, coord[:8]):
+        with pytest.raises(Exception, match="you can't park yourself"):
+            mcp_server.park_sessions(["demo", me], asked)
+    with pytest.raises(Exception, match="no other session named 'nobody'"):
+        mcp_server.park_sessions(["demo", "nobody"], asked)
+    assert not store.session(sid)["parked"], "a bad name parks nothing"
+    said = mcp_server.park_sessions(["demo", "other", sid], asked)
+    assert said.splitlines() == ["demo: parked (dead: nothing to stop)", "other: asked to park"], said

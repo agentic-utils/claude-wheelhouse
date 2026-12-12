@@ -457,7 +457,7 @@ class Daemon:
     otherwise on worker threads, its callbacks back on the hub's thread."""
 
     def __init__(self, store: Store, allowed: set[str], token: str, inline: bool = False,
-                 ticks: bool = True, sdk: bool | None = None):
+                 ticks: bool = True, sdk: bool | None = None, coordinate: bool = False):
         fingerprint.code()   # the code as loaded, for /hello: asked before anything can change it
         # sdk: SDK mode (features.py), else features.sdk_enabled(): it gates every session the hub creates
         self.hub = Hub(store, sdk=sdk, **({} if inline else {"spawn": self.spawn, "post": self.post}))
@@ -468,6 +468,9 @@ class Daemon:
         self.token = token   # the shared secret every request must carry (auth.py)
         self.stop = None   # how /shutdown stops it: the server's, once serving
         self.ticks = ticks   # whether it ticks by itself: not when a test ticks it
+        # whether each tick starts a coordinator when there is none, in SDK mode (#420,
+        # Hub.keep_coordinator): the daemon main runs does; a test's only if it asks
+        self.coordinate = coordinate
         self.agent_lock = threading.Lock()   # the subagent conversations followed, by one request at a time
         self.feed = Feed()
         self.loop: asyncio.AbstractEventLoop | None = None
@@ -604,6 +607,8 @@ class Daemon:
         """The hub's refresh, as the TUI's tick has it, then what moved."""
         self.keep_answers()
         hub, seen = self.hub, self.marks()   # before the refresh: see publish_moved
+        if self.coordinate:   # before the refresh, so the one started is listed by this tick
+            hub.keep_coordinator()
         hub.refresh()
         hub.read_contexts()
         hub.keep_warm()
@@ -1240,7 +1245,7 @@ class Daemon:
         self.no_remote_tab(request, how)
         return self.hub.new_session(cwd, text(body, "name", False) or "", text(body, "ticket", False) or "",
                                     text(body, "brief", False) or "", how, text(body, "model", False),
-                                    text(body, "effort", False), text(body, "role", False) or None)
+                                    text(body, "effort", False))
 
     def session_command(self, request: Request, body: dict) -> Done:
         """Relaunch with the host a client was shown, (pid, start time), stops that host and
@@ -1460,7 +1465,7 @@ def main(address: str = ADDRESS, port: int = features.PORT, names=(), start_pipe
             token, said = auth.ensure(store.path.parent)
             if said:
                 print(f"wheelhouse daemon: {said}", flush=True)
-            daemon = Daemon(store, allowed, token)
+            daemon = Daemon(store, allowed, token, coordinate=True)
             server = Server(daemon, uvicorn.Config(daemon.app, host=address, port=port, log_level="warning"),
                             listening=functools.partial(announce, lock, url))
             daemon.stop = functools.partial(server.handle_exit, signal.SIGTERM, None)
