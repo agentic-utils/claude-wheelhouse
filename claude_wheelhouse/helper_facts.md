@@ -1,4 +1,4 @@
-<!-- fact sheet stamp: version 315, 2026-12-12T17:09:27Z, source 2b37940c09b9d907 (make facts restamps it: AGENTS.md) -->
+<!-- fact sheet stamp: version 316, 2026-12-12T17:30:48Z, source df81abd14815b2a3 (make facts restamps it: AGENTS.md) -->
 # Wheelhouse fact sheet
 
 What the helper chat knows before any question. The guide below is written by hand; the
@@ -436,3 +436,4 @@ The app's command line args (make args). Give them to make run in ARGS, for exam
 - A running subagent quiet for 5 minutes (or past its tool call's own timeout) shows quiet, in amber, and its session is told once, naming it and its last action. A session can change the 5 minutes (set_watchdog); a subagent can declare a quiet spell of its own (quiet).
 - A session is told its context size as it passes 200k tokens and every 100k after, once each until it compacts: the cue to compact at its next natural break (in a tab, to suggest /compact to you). Told only during a turn, never waking an idle session, and never for what it was already past when the wheelhouse started.
 - A session whose wheelhouse MCP server started on older code than the wheelhouse's (a pull and a restart since) shows ⟳, needs relaunch, and Relaunch all (Alt+Shift+L) now stops and starts it again too: so a pull, a restart and Relaunch all land every session on the new code.
+- MAX_CORES caps the CPUs the app, the daemon and every session they launch may use, with all they start, so other work on the machine keeps the rest (Linux).
