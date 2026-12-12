@@ -112,7 +112,10 @@ the designs. Read the matching `.plan/` doc before changing a feature it covers.
   adds them for the coordinator (`Store.flagged`, the daemon's `flag_why` column), `item_cells`
   prefixes their titles, Detail shows `flag_why`, and `bar_session` acts on a flagged item's own
   session. `tidy` closes as Delete does (`hub.close_item`, `hub.delete_family`, `store.closable`)
-  only with a question of its own the person answered (`Store.person_said`), which it then closes. `Hub.digest_coordinator` sends it the activity digest
+  only with a question of its own the person answered (`Store.person_said`), which it then closes.
+  `send` goes at once by default (`now`); `send_queue` and `close_session` (#416) share the Send button's
+  and Stop & Forget's code (`hub.send_queue`, `hub.force`, `Store.request`), `close_session` only with
+  the id of the person's own message asking for it, which `host.format_turn` shows the coordinator. `Hub.digest_coordinator` sends it the activity digest
   (`features.coordinator_every`, `COORDINATOR_EVERY`).
 - `monitor.py` and `plugin/`: the tab session's plugin monitor and `/wheelhouse` skill.
 - `adopt.py`: adopting a session the wheelhouse didn't launch.

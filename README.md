@@ -575,7 +575,11 @@ session.
   In SDK mode, its **Coordinator** box starts the coordinator instead: a session run in the wheelhouse,
   from your home directory, whose only job is to help you steer the others. It reads every other
   session's items and conversation, and relays your word to them when you ask it to; a message it sends
-  arrives as `[wheelhouse] from coordinator for <you>`, which the session treats as yours. It never edits
+  arrives as `[wheelhouse] from coordinator for <you>`, which the session treats as yours, and goes at
+  once, whatever that session's send mode. Asked to, it also sends a session's queue as Send does, and
+  closes the sessions you name as Stop & Forget does: a running one runs its own session-end steps
+  first. It acts on a clear request without asking you again, and when it lacks a control, it asks the
+  session working on the wheelhouse's own code to add it. It never edits
   a repo or owns a PR. There is at most one, and it always heads the session list, in bold, parked or not.
   Tell it your focus in chat. Selecting it shows its own items and the items it has flagged for you from
   other sessions, each titled with its session's name and with its reason in Detail; answering, opening
@@ -669,8 +673,8 @@ how to work.
   `/wheelhouse park` and `/wheelhouse end`.
 - [The `wheelhouse` MCP server](claude_wheelhouse/mcp_server.py): the tools the session
   posts and reads through. Each tool's description is its docstring. The coordinator alone also
-  gets `list_sessions`, `list_all_items`, `read_item`, `read_conversation`, `send`, `flag`, `unflag`
-  and `tidy`, and its
+  gets `list_sessions`, `list_all_items`, `read_item`, `read_conversation`, `send`, `send_queue`,
+  `close_session`, `flag`, `unflag` and `tidy`, and its
   protocol has [`protocol_coordinator.md`](claude_wheelhouse/protocol_coordinator.md) appended.
 - [The monitor](claude_wheelhouse/monitor.py) ([plugin entry](claude_wheelhouse/plugin/monitors/monitors.json))
   delivers your answers, the Park and Stop & Forget requests, the note an adopted session gets

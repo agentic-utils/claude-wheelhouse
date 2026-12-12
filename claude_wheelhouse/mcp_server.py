@@ -15,7 +15,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from . import authcheck, docroots, fingerprint, hub, liveness, monitor, steps, transcript, watchdog
-from .store import (FROM_COORDINATOR, GONE_TEXT, SessionGone, Store, closable, family, is_coordinator, mcp_named,
+from .store import (FROM_COORDINATOR, GONE_TEXT, Refused, SessionGone, Store, closable, family, is_coordinator, mcp_named,
                     mcp_servers,
                     pinned, redacted, runner, standing, wheelhouse_item)
 
@@ -531,13 +531,14 @@ def read_conversation(session: str, turns: int = 10) -> str:
 
 
 @coordinator_tool
-def send(session: str, text: str, ref: str = "") -> str:
+def send(session: str, text: str, ref: str = "", now: bool = True) -> str:
     """Coordinator only. Send another session a message for the person, on one of its items
     (ref) or in general (no ref). It arrives as `[wheelhouse] from coordinator for <the
-    person>`, and carries their authority: send only what the person asked you to send. It
-    goes as the person's own words do: at once, or into the session's queue by its send
-    mode, held while it compacts, and waiting there while it is parked or not running.
-    session: its name or id."""
+    person>`, and carries their authority: send only what the person asked you to send. By
+    default (now=true) it goes at once, whatever the session's send mode: held while it
+    compacts, and waiting while it is parked or not running. now=false leaves it to the
+    session's send mode, as the person's own words go: into its queue in Queued mode, for the
+    person or your send_queue to send. session: its name or id."""
     if not text.strip():
         raise ValueError("text must say something")
     s = named(session)
@@ -548,15 +549,81 @@ def send(session: str, text: str, ref: str = "") -> str:
     if item is not None and item["kind"] == "permission":
         raise ValueError(NOT_PERMISSIONS)
     try:
-        how = hub.send_or_queue(_store, s["id"], ref, text.strip(), kind=FROM_COORDINATOR)
+        how = hub.send_or_queue(_store, s["id"], ref, text.strip(), now=now, kind=FROM_COORDINATOR)
     except SessionGone as e:   # the target's, not this session's: GONE_TEXT would say this one had gone
         raise ValueError(f"{hub.display_name(s)} has been forgotten meanwhile") from e
     where = f"{hub.display_name(s)} on {ref}" if ref else hub.display_name(s)
     resting = state_of(s) in ("parked", "dead")
     if how == "queued":
-        return f"queued for {where}: it goes when the person sends that session's queue" + (
+        if now:   # refused as busy: an operation under way (hub.send_or_queue)
+            return f"queued for {where}: it is busy, so it goes once that operation ends"
+        return f"queued for {where}: it goes when its queue is sent (send_queue, or the person's Send)" + (
             f" ({state_of(s)}: sending wakes it)" if resting else "")
     return f"sent to {where}" + (f", which is {state_of(s)}: it reads it once it runs again" if resting else "")
+
+
+@coordinator_tool
+def send_queue(session: str) -> str:
+    """Coordinator only. Send another session's whole queue at once, as the person's Send
+    button does: their own queued drafts and any messages you queued (send with now=false).
+    Send it only when the person asked for it, or when it holds only what you queued. One
+    that isn't running keeps its queue: the person relaunches or unparks it. session: its
+    name or id."""
+    s = named(session)
+    try:
+        done = hub.send_queue(_store, s["id"], liveness.status(s) == "dead")
+    except SessionGone as e:
+        raise ValueError(f"{hub.display_name(s)} has been forgotten meanwhile") from e
+    except Refused as e:   # busy: an operation under way
+        return str(e)
+    return "; ".join(e.text for e in done.notices) or "nothing queued for that session"
+
+
+def asked_by(asked: int):
+    """close_session's check: asked is the id of the person's own message in this (the
+    coordinator's) session, sent in their own words (Store.person_said's rule). ValueError
+    saying what's wrong."""
+    m = _store.message(_sid, asked)
+    if m is None or m["kind"] is not None:
+        raise ValueError(f"asked must be the id of the person's own message in your session asking for this "
+                         f"close; {asked} isn't one")
+
+
+def close_one(s) -> str:
+    """close_session for one session: what happened, in a line."""
+    name = hub.display_name(s)
+    if hub.requested(s) == "end":
+        return f"{name}: already asked to stop & forget"
+    try:
+        if liveness.status(s) in hub.RUNNING:   # it runs its own session-end steps
+            _store.request(s["id"], "end", cycle=not hub.needs_relaunch(s))   # as Hub.ask
+            return f"{name}: asked to stop & forget"
+        done = hub.force(_store, s["id"], "end")
+    except SessionGone:
+        return f"{name}: forgotten already"
+    except Refused as e:   # busy: an operation under way
+        return f"{name}: {e}"
+    if not done.ok:
+        return f"{name}: " + "; ".join(e.text for e in done.notices)
+    return f"{name}: forgotten ({state_of(s)}: nothing to stop)"
+
+
+@coordinator_tool
+def close_session(sessions: list[str], asked: int) -> str:
+    """Coordinator only. Close other sessions the person asked you to close, as their Stop &
+    Forget does: a running session is asked to stop & forget, so it runs its own session-end
+    steps first; one not running (parked or dead) is forgotten at once. Only those the person
+    named. sessions: each one's name or id. asked: the id of the person's own message in your
+    session that asked for this: its header says `(message N)`. One line per session."""
+    asked_by(asked)
+    if not sessions:
+        raise ValueError("sessions must name at least one session")
+    me = _store.session(_sid)   # named() never finds it: say why rather than "no other session"
+    if any(n.strip() in (_sid, hub.display_name(me)) or (len(n.strip()) >= 8 and _sid.startswith(n.strip()))
+           for n in sessions):
+        raise ValueError("you can't close yourself: the person closes the coordinator")
+    targets = list({s["id"]: s for s in map(named, sessions)}.values())   # every name checked before any closes
+    return "\n".join(close_one(s) for s in targets)
 
 
 def other_item(session: str, ref: str):

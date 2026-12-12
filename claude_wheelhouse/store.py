@@ -142,7 +142,9 @@ DECISION_FIELDS = (("why", "Why"),)
 # the protocol rule saying so. An older monitor or host labels it as the person's own.
 # 34: the coordinator's inbox, tidy-ups and digests (#413): its flag, unflag and tidy tools, the
 # daemon's activity digest turns, and the protocol text naming them. An older coordinator has none.
-PROTOCOL_VERSION = 34
+# 35: the coordinator closes sessions and sends their queues (#416): close_session, send_queue,
+# send's now, message ids in its turns, and the protocol's rules on acting for the person.
+PROTOCOL_VERSION = 35
 # the least time between two compactions a session asks for itself (request_compact), so a
 # confused one can't loop: seconds since its last accepted request
 MODEL_COMPACT_GAP = 30 * 60
