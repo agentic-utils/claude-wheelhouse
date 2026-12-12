@@ -67,7 +67,14 @@ nice_level(), below the app, so the app stays responsive on a loaded machine (#3
 The level is WHEELHOUSE_NICE, else NICE= in either .env, else 10. 0 leaves them at the
 app's priority, and anything but a whole number up to 19 is said once and taken as 10. A tab
 starts with a fresh environment, so the launcher passes the level on run's line (--nice).
-The daemon stays at the app's priority: the app waits on it for every fetch and command."""
+The daemon stays at the app's priority: the app waits on it for every fetch and command.
+
+max_cores() caps the CPUs everything the wheelhouse runs may use (#417), so other work on the
+machine keeps the rest: the app, the daemon, each SDK host and each tab's Claude Code, with
+all they start (builds, tests, subagents). It is WHEELHOUSE_MAX_CORES, else MAX_CORES= in
+either .env; unset or empty is no cap. cap_cores() pins the process to the highest-numbered
+CPUs of those it may use, which every child inherits. A tab gets it on run's line
+(--max-cores), as for the nice level."""
 
 import os
 import sys
@@ -111,6 +118,9 @@ NICE_KEY = "NICE"
 NICE = 10
 MAX_NICE = 19
 _nice: str | None = None   # set by the command line (set_nice)
+MAX_CORES_FLAG = "--max-cores"   # run's alone: a tab starts with a fresh environment (max_cores)
+MAX_CORES_KEY = "MAX_CORES"
+_max_cores: str | None = None   # set by the command line (set_max_cores)
 # each flag's .env key (its environment variable is WHEELHOUSE_<key>), for cli.args_text
 SETTINGS = {FLAG: KEY, USAGE_FLAG: USAGE_KEY, PORT_FLAG: PORT_KEY, KEEPALIVE_FLAG: KEEPALIVE_KEY,
             ANIMATION_FLAG: ANIMATION_KEY, AWAY_FLAG: AWAY_KEY, AUTOCLEANSE_FLAG: AUTOCLEANSE_KEY}
@@ -416,6 +426,56 @@ def lower_priority() -> None:
     never does: the app waits on it for every fetch and command."""
     if (step := nice_level() - os.nice(0)) > 0:
         os.nice(step)
+
+
+def set_max_cores(cores: str) -> None:
+    """run's --max-cores: the cap the launcher resolved, as a tab's environment is fresh."""
+    global _max_cores
+    _max_cores = cores
+
+
+def max_cores() -> int | None:
+    """How many CPUs the wheelhouse's processes may use (#417): run's --max-cores, else
+    WHEELHOUSE_MAX_CORES, else MAX_CORES= in the install directory's .env, else the user's;
+    None (no cap) if none gives it or it is empty. A whole number from 1; anything else is
+    said once, on stderr, and taken as no cap."""
+    if (setting := given(_max_cores, MAX_CORES_FLAG, MAX_CORES_KEY)) is None or not setting[0].strip():
+        return None
+    value, where = setting
+    if value.strip().isdecimal() and int(value) >= 1:
+        return int(value)
+    _say(f"claude-wheelhouse: {where} is {value!r}, not a whole number of cores from 1: no cap")
+    return None
+
+
+def cap_cores() -> None:
+    """Pin this process, and all it starts, to the highest-numbered max_cores() CPUs of those
+    it may use now; none if it may use no more than that. Every thread is pinned, as Linux
+    pins one thread at a time and a thread made before this keeps its own. Where CPU affinity
+    isn't supported (macOS), said once and left. The app and the daemon call it at start,
+    each SDK host as it starts and run before it execs Claude Code."""
+    if (cores := max_cores()) is None:
+        return
+    if not hasattr(os, "sched_setaffinity"):
+        _say(f"claude-wheelhouse: MAX_CORES needs CPU affinity, which {sys.platform} lacks: no cap")
+        return
+    allowed = sorted(os.sched_getaffinity(0))
+    if cores >= len(allowed):
+        return
+    pinned = set(allowed[-cores:])
+    for tid in _threads():
+        try:
+            os.sched_setaffinity(tid, pinned)
+        except ProcessLookupError:   # a thread that ended meanwhile
+            pass
+
+
+def _threads() -> list[int]:
+    """This process's threads' ids, or [0] (the calling thread) if /proc can't say."""
+    try:
+        return [int(tid) for tid in os.listdir("/proc/self/task")]
+    except OSError:
+        return [0]
 
 
 def gitlab_ca_cert() -> str | None:

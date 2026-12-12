@@ -258,6 +258,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("session_id")
     run.add_argument(steps.STEP_FLAG, dest="step", action="append", default=None, help=argparse.SUPPRESS)
     run.add_argument(features.NICE_FLAG, dest="nice", default=None, help=argparse.SUPPRESS)
+    run.add_argument(features.MAX_CORES_FLAG, dest="max_cores", default=None, help=argparse.SUPPRESS)
     shell = sub.add_parser("shell", help="inside a quick shell's tab: run the command a Run dialog wrote under key")
     shell.add_argument("--db", required=True, help="the wheelhouse's database, whose state directory holds the run")
     shell.add_argument("key", nargs="?")
@@ -315,6 +316,7 @@ def main() -> None:
         if hosted.keepalive_hours is not None:
             features.set_keepalive_hours(hosted.keepalive_hours)
         features.lower_priority()   # below the app (#385), with the Claude Code it starts
+        features.cap_cores()   # #417
         from .host import main as host_main
         host_main(hosted.session_id)
         return
@@ -342,6 +344,8 @@ def main() -> None:
     if args.cmd == "run":
         if args.nice is not None:
             features.set_nice(args.nice)
+        if args.max_cores is not None:
+            features.set_max_cores(args.max_cores)
         from .launch import run as run_session
         run_session(args.session_id)
     elif args.cmd == "shell":
@@ -364,6 +368,7 @@ def main() -> None:
         except NoDaemon as e:
             sys.exit(f"claude-wheelhouse: {e}")
     elif args.cmd == "daemon":
+        features.cap_cores()   # #417: the cap covers the daemon too, with every host it starts
         from .auth import TokenError
         from .daemon import ADDRESS, AlreadyRunning, PortTaken, main as daemon_main
         try:
@@ -418,4 +423,5 @@ def main() -> None:
         from .monitor import main as monitor_main
         monitor_main()
     else:
+        features.cap_cores()   # #417: the app, with the daemon it starts
         run_app(args)

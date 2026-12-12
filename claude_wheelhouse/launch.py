@@ -145,9 +145,12 @@ def wt_argv(session, *, python: str, distro: str, user: str, shell: str) -> list
 
 
 def run_line(session, python: str) -> str:
-    # the nice level too: wt.exe and iTerm start the tab with a fresh environment (#385)
+    # the nice level and the core cap too: wt.exe and iTerm start the tab with a fresh
+    # environment (#385, #417)
+    cores = features.max_cores()
     argv = [python, '-m', 'claude_wheelhouse', 'run', session['id'], *steps.flag_args(),
-            features.NICE_FLAG, str(features.nice_level())]
+            features.NICE_FLAG, str(features.nice_level()),
+            *([features.MAX_CORES_FLAG, str(cores)] if cores else [])]
     return (f"{shlex.join(argv)}; "
             "rc=$?; if [ $rc -eq 143 -o $rc -eq 137 ]; then exit 0; fi; exit $rc")
 
@@ -459,4 +462,5 @@ def run(sid: str) -> None:
     if not store.register_if_free(sid, pid, liveness.start_time(pid), liveness.boot_id(), liveness.is_alive):
         sys.exit(f"claude-wheelhouse: session {session['name'] or sid} is already running in another tab")
     features.lower_priority()   # below the app (#385): exec keeps it, so Claude Code and all it starts
+    features.cap_cores()   # #417: exec keeps it too
     os.execvpe("claude", argv, env)

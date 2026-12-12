@@ -419,3 +419,31 @@ def test_fake_launchers_are_let_through(fake_launchers, no_windows_started):
         with pytest.raises(PermissionError, match="test guard"):
             start()
         no_windows_started.pop()
+
+
+@pytest.mark.parametrize("cap, tail, desc", [
+    (None, "--nice 10;", "no cap: no flag"),
+    ("4", "--nice 10 --max-cores 4;", "the cap goes to the tab, whose environment is fresh (#417)"),
+])
+def test_run_line_carries_the_core_cap(monkeypatch, cap, tail, desc):
+    if cap:
+        monkeypatch.setenv("WHEELHOUSE_MAX_CORES", cap)
+    line = launch.run_line(row(), "/py")
+    assert line.startswith(f"/py -m claude_wheelhouse run abc-123 {tail}"), desc
+
+
+@pytest.mark.parametrize("line, calls, desc", [
+    ([], [], "no cap: left"),
+    (["--max-cores", "2"], [(100, {6, 7})], "the cap the launcher put on run's line"),
+])
+def test_run_caps_cores_before_exec(sid, tmp_path, monkeypatch, pinned, line, calls, desc):
+    from claude_wheelhouse import cli, features
+    seen = []
+    monkeypatch.setattr(features.os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
+    monkeypatch.setattr(features, "_threads", lambda: [100])
+    monkeypatch.setattr(launch.os, "execvpe", lambda *a: seen.append(list(pinned)))
+    monkeypatch.setattr(launch, "transcript_exists", lambda sid: False)
+    monkeypatch.setattr(launch.sys, "argv", ["claude-wheelhouse", "run", sid, *line])
+    monkeypatch.chdir(tmp_path)
+    cli.main()
+    assert seen == [calls], desc
