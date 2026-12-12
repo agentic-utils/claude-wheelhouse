@@ -14,7 +14,7 @@ from datetime import datetime
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from . import authcheck, docroots, fingerprint, hub, liveness, steps, transcript, watchdog
+from . import authcheck, docroots, fingerprint, hub, liveness, monitor, steps, transcript, watchdog
 from .store import (FROM_COORDINATOR, GONE_TEXT, SessionGone, Store, is_coordinator, mcp_named, mcp_servers,
                     redacted, runner, standing, wheelhouse_item)
 
@@ -301,8 +301,9 @@ def author(m) -> str:
 
 
 def by(m) -> str:
-    """Said after a pending message's ref when the coordinator sent it: the person's own say nothing."""
-    return f" from coordinator for {getpass.getuser()}:" if coordinated(m) else ""
+    """Said after a pending message's ref when the coordinator sent it: the person's own say nothing.
+    Named as the monitor and the host name it (monitor.sender), so the labels match."""
+    return f" from {monitor.sender(m, getpass.getuser())}:" if coordinated(m) else ""
 
 
 @wheelhouse_tool
