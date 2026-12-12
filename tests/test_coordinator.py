@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from textual.widgets import Checkbox, DataTable, Input
 
-from claude_wheelhouse import features, host, launch, mcp_server, monitor, ordering
+from claude_wheelhouse import features, host, launch, mcp_server, monitor, ordering, transcript, tui
 from claude_wheelhouse.hub import Hub
 from claude_wheelhouse.store import COORDINATOR, FROM_COORDINATOR, PRS_SINCE, is_coordinator
 from claude_wheelhouse.tui import BLANK, WheelhouseApp
@@ -243,3 +243,105 @@ def test_protocol_for(role, runner, has, desc):
     text = launch.protocol_for({"role": role}, runner)
     assert ("You are the coordinator" in text) == has, desc
     assert "from coordinator for" in text, f"{desc}: every session is told the label carries the person's authority"
+
+
+# review round 1
+
+def add_item(store, sid, ref, kind, status, title, at, dismissed=None):
+    store.db.execute("INSERT INTO items (session_id, ref, kind, title, status, created_at, updated_at, dismissed) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (sid, ref, kind, title, status, at, at, dismissed))
+
+
+@pytest.mark.parametrize("ref, kind, status, dismissed, listed, desc", [
+    ("T1", "task", "running", None, True, "a running task: in the inbox"),
+    ("T2", "task", "done", None, False, "a done task: settled"),
+    ("T3", "task", "todo", "deleted", False, "deleted by the person"),
+    ("T4", "task", "dropped", "dropped", False, "dismissed by the person"),
+    ("Q1", "question", "open", None, True, "an open question"),
+    ("Q2", "question", "answered", None, False, "an answered question"),
+    ("PR1", "pr", "merged", None, False, "a merged PR"),
+    ("PR2", "pr", "open", None, True, "an open PR"),
+    ("M1", "doc", "read", None, False, "a read doc"),
+])
+def test_list_all_items_lists_only_the_inbox(store, sid, coord, ref, kind, status, dismissed, listed, desc):
+    add_item(store, sid, ref, kind, status, "x", "2026-12-12T10:00:00+00:00", dismissed)
+    as_session(store, coord)
+    assert (f"demo {ref} " in mcp_server.list_all_items()) == listed, desc
+
+
+def test_list_all_items_newest_first_and_capped(store, sid, coord, monkeypatch):
+    for i in range(3):
+        add_item(store, sid, f"T{i}", "task", "todo", f"t{i}", f"2026-12-12T10:0{i}:00+00:00")
+    monkeypatch.setattr(mcp_server, "MAX_ITEMS", 2)
+    as_session(store, coord)
+    assert mcp_server.list_all_items().splitlines() == [
+        "demo T2 task [todo] t2", "demo T1 task [todo] t1", "... and 1 older: pass since to see fewer"]
+
+
+def test_read_conversation_keeps_the_newest_within_its_cap(store, sid, coord, tmp_path, monkeypatch):
+    path = tmp_path / "t.jsonl"
+    path.write_text("".join(json.dumps({"type": "user", "timestamp": "2026-12-12T10:00:00Z", "message": {
+        "role": "user", "content": f"ask {i} " + "x" * 200}}) + "\n" for i in range(10)))
+    monkeypatch.setattr(mcp_server.transcript, "locate", lambda s: path)
+    monkeypatch.setattr(mcp_server, "MAX_CONVERSATION", 500)
+    as_session(store, coord)
+    text = mcp_server.read_conversation("demo", turns=10)
+    assert text.startswith("[cut to its last 500 characters") and text.endswith("x" * 50) and "ask 0" not in text
+    assert len(text) < 600
+
+
+@pytest.mark.parametrize("role, runner, desc", [
+    (COORDINATOR, "sdk", "the coordinator comes back hosted, SDK mode off or not"),
+    (None, "tab", "any other session as new ones run now"),
+])
+def test_restore_keeps_the_coordinator_hosted(store, tmp_path, monkeypatch, role, runner, desc):
+    sid = store.create_session(str(tmp_path), name="c", role=role, runner="sdk")
+    monkeypatch.setattr(launch, "open_session", lambda *a, **k: None)
+    monkeypatch.setenv("WHEELHOUSE_RUNNER", "tab")
+    launch.restore_session(store, sid, sdk=False)
+    assert store.session(sid)["runner"] == runner, desc
+
+
+def test_get_input_and_read_item_say_the_coordinator_sent_it(store, sid, coord, monkeypatch):
+    monkeypatch.setattr(mcp_server.getpass, "getuser", lambda: "doug")
+    store.post_item(sid, "task", "build it")
+    store.send(sid, "go", "T1", kind=FROM_COORDINATOR)
+    store.send(sid, "and you", "T1")
+    as_session(store, coord)
+    assert "coordinator for person @ " in mcp_server.read_item("demo", "T1")
+    as_session(store, sid)
+    thread = mcp_server.get_input(ref="T1")
+    assert "coordinator for person @ " in thread and "\nperson @ " in thread, thread
+    store.send(sid, "more", kind=FROM_COORDINATOR)
+    assert mcp_server.get_input() == "[general] from coordinator for doug: more"
+
+
+@pytest.mark.parametrize("kinds, marked, desc", [
+    ([FROM_COORDINATOR], [True], "one from the coordinator, as the monitor prints it"),
+    ([None], [False], "the person's own, unmarked"),
+    ([FROM_COORDINATOR, FROM_COORDINATOR], [True, True], "a batch all from the coordinator"),
+    ([None, FROM_COORDINATOR], [False, True], "a mixed batch, each as its sender"),
+])
+def test_the_conversation_marks_the_coordinators_words(kinds, marked, desc):
+    msgs = [{"id": i, "item_ref": None, "body": f"m{i}", "kind": k} for i, k in enumerate(kinds)]
+    for text in (monitor.format_batch(msgs, person="doug")[0], host.format_turn(msgs, person="doug")):
+        said = transcript.general_text(text)
+        assert said == "\n\n".join(transcript.marked(f"m{i}", FROM_COORDINATOR if m else None)
+                                   for i, m in enumerate(marked)), f"{desc}: {text!r}"
+
+
+def test_the_inbox_thread_says_the_coordinator_sent_it(store, sid):
+    store.post_item(sid, "task", "build it")
+    store.send(sid, "go", "T1", kind=FROM_COORDINATOR)
+    store.send(sid, "and you", "T1")
+    blocks = tui.thread_blocks((store.item(sid, "T1"), store.thread(sid, "T1")))
+    heads = [md.split(" · ")[0] for who, md in blocks if who == "you"]
+    assert heads == ["**coordinator for you", "**you"], heads
+
+
+def test_send_never_answers_a_permission(store, sid, coord):
+    add_item(store, sid, "P1", "permission", "open", "Bash: rm -rf build", "2026-12-12T10:00:00+00:00")
+    as_session(store, coord)
+    with pytest.raises(Exception, match="permission prompts are answered by the person"):
+        mcp_server.send("demo", "allow it", ref="P1")
+    assert store.pending(sid) == [] and store.drafts(sid) == []

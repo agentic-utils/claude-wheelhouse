@@ -80,7 +80,7 @@ from .knurl import KnurlRender
 from .splitter import SlotSplitter, Splitter, fit
 from textual.css.scalar import Unit
 from .tour import LIT as tour_lit, NOTES, PAUSED, ROWS as tour_rows, SHUN as tour_shun, TOPUP, TOUR, Tour, offered, opening
-from .store import (COORDINATOR, DEFAULT_THEN, is_coordinator, DELETED, DISMISSABLE, FINISHED_RANK, PARENTS, RUNNABLE, SETTLED, SETTLED_RANK, SessionGone, Store, db_path, default_runner,
+from .store import (COORDINATOR, DEFAULT_THEN, FROM_COORDINATOR, is_coordinator, DELETED, DISMISSABLE, FINISHED_RANK, PARENTS, RUNNABLE, SETTLED, SETTLED_RANK, SessionGone, Store, db_path, default_runner,
                     family, inbox_rank, mcp_servers, mode, pinned, runner, spared, stamp, standing)
 from .unsent import Unsent
 
@@ -652,8 +652,9 @@ def thread_blocks(found, session_name: str = "") -> list[tuple[str, str]]:
             head, _, tail = m["body"].partition("\n\n")   # a failed run's captured tail, as it showed (#335)
             fence = "`" * max(3, max((len(r) for r in re.findall(r"`+", tail)), default=0) + 1)
             out.append(("note", f"_{head}_" + (f"\n\n{fence}\n{tail}\n{fence}" if tail else "")))
-        elif m["author"] == "person":
-            out.append(("you", f"**you{' · queued' if m['draft'] else ' · sending' if not m['delivered_at'] else ''}** · "
+        elif m["author"] == "person":   # the coordinator's for the person said so (#413)
+            who = "coordinator for you" if "kind" in m.keys() and m["kind"] == FROM_COORDINATOR else "you"
+            out.append(("you", f"**{who}{' · queued' if m['draft'] else ' · sending' if not m['delivered_at'] else ''}** · "
                                f"{m['created_at']}\n\n"
                                f"{transcript.hard_breaks(m['body'])}"))
         elif m["kind"] == "reply":
@@ -6970,13 +6971,14 @@ class WheelhouseApp(App):
         table.blue = blue
         self.pace()   # a session busy, or none now: the animation runs, or may rest
         keyed = self.pinned_session_keys()
+        coords = self.coordinators()   # once a paint
         for s in sorted(self.sessions, key=lambda s: keyed[s["id"]][0]):
             st = self.shown_status(s["id"])
             busy = Text(" " * SessionList.EYE) if s["id"] in table.eyes else Text("")   # the eye's room (sweep)
             dot = Text("●", style=self.dot_style(s, st))
             # the coordinator's name bold (#413): it heads the list (ordering.session_key)
             name = Text(self.display_name(s), style=" ".join(
-                w for w, on in (("bold", is_coordinator(s)), ("dim", s["parked"])) if on))
+                w for w, on in (("bold", s["id"] in coords), ("dim", s["parked"])) if on))
             if self.stale(s["id"]):
                 name.append(" ⟳", style="bold #ff2a6d")
             queued = Text(str(s["drafts"]), style="bold #05d9e8") if s["drafts"] else ""
@@ -7005,8 +7007,8 @@ class WheelhouseApp(App):
         cells = dict(rows)
         room = table.scrollable_content_region.height - table.header_height   # above any scrollbar
         # the coordinator stays at the head (#413): never dragged, nor sunk with the parked
-        table.draggable = set(cells) - self.coordinators()
-        sunk = ordering.sunk_keys(list(cells), {s["id"] for s in self.sessions if s["parked"]} - self.coordinators())
+        table.draggable = set(cells) - coords
+        sunk = ordering.sunk_keys(list(cells), {s["id"] for s in self.sessions if s["parked"]} - coords)
         laid = self.session_sink.lay(self, list(cells), sunk, room)
         rows = [(k, cells[k]) if k else (f"{BLANK}{i}", ("",) * len(table.columns)) for i, k in enumerate(laid)]
         if fill(table, rows, rebuild=resized) and table.row_count:

@@ -363,12 +363,13 @@ def restore_runner(sdk: bool | None = None) -> str:
 def restore_session(store: Store, sid: str, sdk: bool | None = None, may_tab: bool = True) -> None:
     """Restore (or adopt) a session that isn't running, as restore_runner says. The checks
     come first, so a running tab is never recorded as hosted, and a tab another machine
-    asked for (may_tab false) is refused before its runner changes."""
+    asked for (may_tab false) is refused before its runner changes. The coordinator always
+    comes back hosted (#413): it never runs in a tab."""
     session = store.session(sid)
     if session is None:
         raise KeyError(sid)
     check_free(session)
-    how = restore_runner(sdk)
+    how = "sdk" if is_coordinator(session) else restore_runner(sdk)
     if how == "tab" and not may_tab:
         raise NotHere(session)
     store.set_runner(sid, how)

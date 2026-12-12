@@ -5,6 +5,7 @@ session's Claude process was registered by `claude_wheelhouse run` before it exe
 """
 
 import functools
+import getpass
 import os
 import threading
 import time
@@ -14,8 +15,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from . import authcheck, docroots, fingerprint, hub, liveness, steps, transcript, watchdog
-from .store import (FROM_COORDINATOR, GONE_TEXT, SessionGone, Store, is_closed, is_coordinator, mcp_named, mcp_servers,
-                    redacted, runner, wheelhouse_item)
+from .store import (FROM_COORDINATOR, GONE_TEXT, SessionGone, Store, is_coordinator, mcp_named, mcp_servers,
+                    redacted, runner, standing, wheelhouse_item)
 
 HEARTBEAT_SECONDS = 30
 STOP_AFTER = 1   # seconds after park_session or end_session replies before its Claude Code is stopped
@@ -289,6 +290,21 @@ def request_mcp_signin(server: str, why: str) -> str:
             "Carry on with what you can")
 
 
+def coordinated(m) -> bool:
+    """A message the coordinator sent for the person (#413)."""
+    return "kind" in m.keys() and m["kind"] == FROM_COORDINATOR
+
+
+def author(m) -> str:
+    """Who wrote a message in a thread: claude, person, or the coordinator for the person."""
+    return "coordinator for person" if coordinated(m) else m["author"]
+
+
+def by(m) -> str:
+    """Said after a pending message's ref when the coordinator sent it: the person's own say nothing."""
+    return f" from coordinator for {getpass.getuser()}:" if coordinated(m) else ""
+
+
 @wheelhouse_tool
 def get_input(ref: str | None = None, message_id: int | None = None) -> str:
     """Without arguments: the person's undelivered messages (marked delivered).
@@ -302,7 +318,7 @@ def get_input(ref: str | None = None, message_id: int | None = None) -> str:
         return HOSTED_TEXT
     if message_id is not None:
         m = s.message(_sid, message_id)
-        return f"[{m['item_ref'] or 'general'}] {redacted(m['body'])}" if m else f"no message {message_id}"
+        return f"[{m['item_ref'] or 'general'}]{by(m)} {redacted(m['body'])}" if m else f"no message {message_id}"
     if ref:
         ref = s.resolve_ref(_sid, ref)
         item = s.item(_sid, ref)
@@ -321,11 +337,11 @@ def get_input(ref: str | None = None, message_id: int | None = None) -> str:
             via = ""
             if hosted and m["author"] == "person" and m["delivered_at"] is None:   # claimed: already passed on
                 via = " (passed to you)" if m["claimed_at"] else " (reaches you as a user turn)"
-            lines.append(f"{m['author']} @ {m['created_at']}{via}: {redacted(m['body'])}")
+            lines.append(f"{author(m)} @ {m['created_at']}{via}: {redacted(m['body'])}")
         return "\n".join(lines)
     msgs = s.take_pending(_sid)   # never a reply on an MCP question (Store.claim): settled instead
     s.settle_mcp_replies(_sid)
-    return "\n\n".join(f"[{m['item_ref'] or 'general'}] {m['body']}" for m in msgs) or "nothing new"
+    return "\n\n".join(f"[{m['item_ref'] or 'general'}]{by(m)} {m['body']}" for m in msgs) or "nothing new"
 
 
 @wheelhouse_tool
@@ -387,6 +403,9 @@ def end_session() -> str:
 
 
 NOT_COORDINATOR = "only the coordinator session has this tool"
+MAX_ITEMS = 200            # list_all_items' lines at most
+MAX_CONVERSATION = 40_000  # read_conversation's characters at most: the newest kept
+NOT_PERMISSIONS = "permission prompts are answered by the person in the wheelhouse, never relayed"
 
 
 def coordinator_tool(fn):
@@ -454,16 +473,25 @@ def since_time(since: str | None) -> datetime | None:
 
 @coordinator_tool
 def list_all_items(since: str | None = None) -> str:
-    """Coordinator only. The open items of every other session, one per line: its session's
-    name, ref, kind, status and title. since: an ISO time in UTC (2026-12-12T11:20:00Z) to list
-    only items changed after it."""
+    """Coordinator only. What is in the person's inbox from every other session, newest change
+    first, one per line: its session's name, ref, kind, status and title. Never what they have
+    deleted, dismissed or finished with (a merged PR, an answered question, a read doc). since: an
+    ISO time in UTC (2026-12-12T11:20:00Z) to list only items changed after it. At most
+    MAX_ITEMS lines, saying how many more there are."""
     after = since_time(since)
-    rows = [r for r in _store.all_items() if r["session_id"] != _sid and not is_closed(r)
-            and not wheelhouse_item(r["answer"])
-            and (after is None or datetime.fromisoformat(r["updated_at"]) > after)]
+    busy = _store.awaiting() | {(m["session_id"], m["item_ref"]) for m in _store.drafts()}
+    rows = sorted((r for r in _store.all_items() if r["session_id"] != _sid and not wheelhouse_item(r["answer"])
+                   and standing(r, busy) == "active"   # the inbox's own rule: never settled or finished
+                   and (after is None or datetime.fromisoformat(r["updated_at"]) > after)),
+                  key=lambda r: (r["updated_at"], r["id"]), reverse=True)
+    if not rows:
+        return "no open items" + (f" changed since {since}" if since else "")
     names = {s["id"]: hub.display_name(s) for s in others()}
-    return "\n".join(f"{names.get(r['session_id'], r['session_id'][:8])} {r['ref']} {r['kind']} [{r['status']}] "
-                     f"{r['title']}" for r in rows) or "no open items" + (f" changed since {since}" if since else "")
+    lines = [f"{names.get(r['session_id'], r['session_id'][:8])} {r['ref']} {r['kind']} [{r['status']}] {r['title']}"
+             for r in rows[:MAX_ITEMS]]
+    if len(rows) > MAX_ITEMS:
+        lines.append(f"... and {len(rows) - MAX_ITEMS} older: pass since to see fewer")
+    return "\n".join(lines)
 
 
 @coordinator_tool
@@ -476,7 +504,7 @@ def read_item(session: str, ref: str) -> str:
     if item is None or wheelhouse_item(item["answer"]):
         return f"no item {ref} in {hub.display_name(s)}"
     lines = [f"{hub.display_name(s)} {ref} {item['kind']} [{item['status']}] {item['title']}", item["body"], ""]
-    lines += [f"{m['author']} @ {m['created_at']}: {redacted(m['body'])}"
+    lines += [f"{author(m)} @ {m['created_at']}: {redacted(m['body'])}"
               for m in _store.thread(s["id"], ref, in_flight=False)]
     return "\n".join(lines)
 
@@ -495,7 +523,10 @@ def read_conversation(session: str, turns: int = 10) -> str:
     entries = transcript.entries(transcript.tail_records(path), limit=None)
     starts = [i for i, e in enumerate(entries) if e.who == "you"]
     entries = entries[starts[-turns]:] if len(starts) >= turns else entries
-    return "\n\n".join(f"{e.who} @ {e.at}: {e.text}" for e in entries) or f"{hub.display_name(s)} has said nothing yet"
+    text = "\n\n".join(f"{e.who} @ {e.at}: {e.text}" for e in entries)
+    if len(text) > MAX_CONVERSATION:   # the newest kept: an autonomous session's turns can run to megabytes
+        text = f"[cut to its last {MAX_CONVERSATION} characters: ask for fewer turns]\n\n" + text[-MAX_CONVERSATION:]
+    return text or f"{hub.display_name(s)} has said nothing yet"
 
 
 @coordinator_tool
@@ -510,8 +541,11 @@ def send(session: str, text: str, ref: str = "") -> str:
         raise ValueError("text must say something")
     s = named(session)
     ref = _store.resolve_ref(s["id"], ref) if ref else None
-    if ref and _store.item(s["id"], ref) is None:
+    item = _store.item(s["id"], ref) if ref else None
+    if ref and item is None:
         raise ValueError(f"no item {ref} in {hub.display_name(s)}")
+    if item is not None and item["kind"] == "permission":
+        raise ValueError(NOT_PERMISSIONS)
     try:
         how = hub.send_or_queue(_store, s["id"], ref, text.strip(), kind=FROM_COORDINATOR)
     except SessionGone as e:   # the target's, not this session's: GONE_TEXT would say this one had gone

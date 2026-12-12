@@ -2076,9 +2076,11 @@ class Hub:
         while follower.depth < want and follower.older():
             pass
         depth = min(want, follower.depth)
-        queued = tuple(m["body"] for m in self.store.drafts(sid) if m["item_ref"] is None)
+        # the coordinator's marked as transcript.general_text marks them, so the two match (#413)
+        queued = tuple(transcript.marked(m["body"], m["kind"]) for m in self.store.drafts(sid) if m["item_ref"] is None)
         # sent, not yet passed on: the wheelhouse's own notices aren't the person's words
-        sending = tuple(m["body"] for m in self.store.pending(sid) if m["item_ref"] is None and m["kind"] != "notice")
+        sending = tuple(transcript.marked(m["body"], m["kind"]) for m in self.store.pending(sid)
+                        if m["item_ref"] is None and m["kind"] != "notice")
         tab = None if runner(s) == "sdk" and not s["shell"] else launch.tab_title(s)
         stages = compaction_entries(self.store.stages(sid), compacting_now(s)) + crash_entries(self.store.crashes(sid))
         key = (s["name"] or short(sid), tab, follower.seen, depth, queued, sending, tuple(stages))
