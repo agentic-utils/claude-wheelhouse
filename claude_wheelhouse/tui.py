@@ -80,7 +80,7 @@ from .knurl import KnurlRender
 from .splitter import SlotSplitter, Splitter, fit
 from textual.css.scalar import Unit
 from .tour import LIT as tour_lit, NOTES, PAUSED, ROWS as tour_rows, SHUN as tour_shun, TOPUP, TOUR, Tour, offered, opening
-from .store import (DEFAULT_THEN, DELETED, DISMISSABLE, FINISHED_RANK, PARENTS, RUNNABLE, SETTLED, SETTLED_RANK, SessionGone, Store, db_path, default_runner,
+from .store import (COORDINATOR, DEFAULT_THEN, is_coordinator, DELETED, DISMISSABLE, FINISHED_RANK, PARENTS, RUNNABLE, SETTLED, SETTLED_RANK, SessionGone, Store, db_path, default_runner,
                     family, inbox_rank, mcp_servers, mode, pinned, runner, spared, stamp, standing)
 from .unsent import Unsent
 
@@ -3905,6 +3905,8 @@ class NewSession(Dialog):
             if sdk:   # the runner choice: SDK mode only (features.py, EXPERIMENTAL)
                 yield Checkbox("Open in a terminal tab instead of the wheelhouse",
                                runner == "tab" and not elsewhere, id="tab", disabled=elsewhere)
+                if not tour:   # the coordinator (#413): run in the wheelhouse, from the home directory
+                    yield Checkbox("Coordinator: reads every session and relays to them", id="coordinator")
             with Horizontal(classes="buttons"):
                 yield Button("Launch", variant="success", id="launch")
                 yield Button("Cancel", id="cancel")
@@ -3915,14 +3917,28 @@ class NewSession(Dialog):
         if not self.app.client.elsewhere and not os.path.isdir(cwd):
             self.notify(f"no such directory: {cwd}", severity="error")
             return
+        # the box there only if SDK mode was on as it opened (made), and is now
+        sdk = self.app.client.sdk and self.made[0]
+        coordinator = sdk and bool(self.query("#coordinator")) and self.query_one("#coordinator", Checkbox).value
         self.action_answer({"cwd": cwd, "name": self.query_one("#name", Input).value.strip(),
                             "ticket": self.query_one("#ticket", Input).value.strip(),
                             "brief": self.query_one("#brief", TextArea).text.strip(),
-                            # the box there only if SDK mode was on as it opened (made), and is now
-                            "runner": "sdk" if self.app.client.sdk and self.made[0]
-                            and not self.query_one("#tab", Checkbox).value else "tab",
+                            "runner": "sdk" if sdk and (coordinator or not self.query_one("#tab", Checkbox).value)
+                            else "tab",
                             "model": self.query_one("#model", Select).value,
-                            "effort": self.query_one("#effort", Select).value})
+                            "effort": self.query_one("#effort", Select).value,
+                            **({"role": COORDINATOR} if coordinator else {})})
+
+    @on(Checkbox.Changed, "#coordinator")
+    def coordinating(self, event: Checkbox.Changed) -> None:
+        """Coordinator ticked: it runs in the wheelhouse, from the home directory unless another
+        is typed after (#413). Unticked: the tab box back as it was."""
+        tab = self.query_one("#tab", Checkbox)
+        if event.value:
+            tab.value = False
+            if not self.app.client.elsewhere:
+                self.query_one("#cwd", Input).value = str(Path.home())
+        tab.disabled = event.value or self.made[1]
 
     @on(Select.Changed, "#model")
     def model_picked(self, event: Select.Changed) -> None:
@@ -6934,6 +6950,10 @@ class WheelhouseApp(App):
         self.eye_frame = self.frame
         self.session_list.sweep(self.eye_frame)
 
+    def coordinators(self) -> set[str]:
+        """The coordinator's id, if there is one (#413): the list's head, whatever its order."""
+        return {s["id"] for s in self.sessions if is_coordinator(s)}
+
     def lifeless_sids(self) -> set[str]:
         """The sessions dead and not parked (hub.lifeless), whose rows every pane dims (#252)."""
         return {s["id"] for s in self.sessions if lifeless(self.shown_status(s["id"]), s["parked"])}
@@ -6954,7 +6974,9 @@ class WheelhouseApp(App):
             st = self.shown_status(s["id"])
             busy = Text(" " * SessionList.EYE) if s["id"] in table.eyes else Text("")   # the eye's room (sweep)
             dot = Text("●", style=self.dot_style(s, st))
-            name = Text(self.display_name(s), style="dim" if s["parked"] else "")
+            # the coordinator's name bold (#413): it heads the list (ordering.session_key)
+            name = Text(self.display_name(s), style=" ".join(
+                w for w, on in (("bold", is_coordinator(s)), ("dim", s["parked"])) if on))
             if self.stale(s["id"]):
                 name.append(" ⟳", style="bold #ff2a6d")
             queued = Text(str(s["drafts"]), style="bold #05d9e8") if s["drafts"] else ""
@@ -6982,8 +7004,9 @@ class WheelhouseApp(App):
         names.auto_width, names.width, names.label = False, width, Text(label)
         cells = dict(rows)
         room = table.scrollable_content_region.height - table.header_height   # above any scrollbar
-        table.draggable = set(cells)
-        sunk = ordering.sunk_keys(list(cells), {s["id"] for s in self.sessions if s["parked"]})
+        # the coordinator stays at the head (#413): never dragged, nor sunk with the parked
+        table.draggable = set(cells) - self.coordinators()
+        sunk = ordering.sunk_keys(list(cells), {s["id"] for s in self.sessions if s["parked"]} - self.coordinators())
         laid = self.session_sink.lay(self, list(cells), sunk, room)
         rows = [(k, cells[k]) if k else (f"{BLANK}{i}", ("",) * len(table.columns)) for i, k in enumerate(laid)]
         if fill(table, rows, rebuild=resized) and table.row_count:
@@ -7476,7 +7499,8 @@ class WheelhouseApp(App):
         order = sorted(keyed, key=lambda k: keyed[k][0])
         group, new = ordering.drop(order, {k: v[1] for k, v in keyed.items()}, moved, before, after,
                                    shown=[k for k, _, _ in table.units()],
-                                   foot={s["id"] for s in self.sessions if s["parked"]} if table is self.session_list
+                                   foot={s["id"] for s in self.sessions if s["parked"]} - self.coordinators()
+                                   if table is self.session_list
                                    else frozenset())
         if not new:
             return

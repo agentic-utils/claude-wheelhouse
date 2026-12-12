@@ -35,7 +35,7 @@ from . import adopt, api, away, quickshell, compactor, features, fingerprint, fo
 from .docroots import DOC_CAP
 from .host import (KEEPALIVE_AFTER, KEEPALIVE_TOKENS, MCP_CONNECTOR, MCP_DOS, keepalive_body,
                    waits_on_person)
-from .store import (COMPACT_QUESTION, CYCLE_HELD, NOTES_WAIT, Refused, Busy, REQUESTS, wheelhouse_item, COMPACT_TIMEOUT, OP_DOING, PARK_WITHIN, STARTING_WITHIN, HANDOVER_WITHIN, DISMISSABLE, compacting_now, operating, op_overdue, PRS_SINCE, STATUSES, SessionGone, requested_expired, Store, can_queue,
+from .store import (COMPACT_QUESTION, COORDINATOR, is_coordinator, CYCLE_HELD, NOTES_WAIT, Refused, Busy, REQUESTS, wheelhouse_item, COMPACT_TIMEOUT, OP_DOING, PARK_WITHIN, STARTING_WITHIN, HANDOVER_WITHIN, DISMISSABLE, compacting_now, operating, op_overdue, PRS_SINCE, STATUSES, SessionGone, requested_expired, Store, can_queue,
                     PROTOCOL_VERSION, mcp_behind, mcp_servers, mode, needs_relaunch, now as store_now, runner, standing)
 
 RUNNING = ("live", "stalled", "starting")
@@ -50,7 +50,7 @@ def goes_now(store: Store, s, ref: str | None) -> bool:
     return mode(s) == "immediate" or (operating(s) and store.waits_on(s["id"], ref))
 
 
-def send_or_queue(store: Store, sid: str, ref: str, text: str, now: bool = False) -> str:
+def send_or_queue(store: Store, sid: str, ref: str, text: str, now: bool = False, kind: str | None = None) -> str:
     """A message of the person's that goes out without them pressing send: a run's output
     (#257). Sent or queued by the rule every answer follows (goes_now, #335), so in Queued mode
     it waits in the session's queue for Send like any other, mid-turn or not; `now` (the Run
@@ -58,6 +58,7 @@ def send_or_queue(store: Store, sid: str, ref: str, text: str, now: bool = False
     answer (Hub.submit). One refused as busy (an operation under way, #249) is queued, never
     refused or dropped (D232), and mid-compaction held to go once it ends (held, #383); the quiet
     mark's cycle is called off as a person's answer would. SessionGone if the session has gone.
+    kind: the message's (store.FROM_COORDINATOR for one the coordinator relays, #413).
     "sent" or "queued"."""
     s = store.session(sid)
     if s is None:
@@ -65,11 +66,11 @@ def send_or_queue(store: Store, sid: str, ref: str, text: str, now: bool = False
     after = False
     if now or goes_now(store, s, ref):
         try:
-            store.send(sid, text, ref)
+            store.send(sid, text, ref, kind=kind)
             return "sent"
         except Busy as e:
             after = held(e, s)
-    store.queue(sid, text, ref, after_cycle=after)
+    store.queue(sid, text, ref, after_cycle=after, kind=kind)
     return "queued"
 
 def held(e: Busy, s) -> bool:
@@ -1128,15 +1129,21 @@ class Hub:
         return done.say(f"relaunching {n} session(s)" + (f", {waits} more as each turn ends" if waits else ""))
 
     def new_session(self, cwd: str, name: str, ticket: str, brief: str, runner: str, model: str | None = None,
-                    effort: str | None = None) -> Done:
+                    effort: str | None = None, role: str | None = None) -> Done:
         """A new session, launched. Its model and effort as given, else the defaults
         (models.chosen): stored either way, so every launch of it passes them. A host only in
-        SDK mode (features.py): out of it, runner sdk is refused before anything is created."""
+        SDK mode (features.py): out of it, runner sdk is refused before anything is created.
+        role COORDINATOR (#413): the coordinator, always a host's, and refused while there is one."""
         if runner == "sdk" and not self.sdk:
             return Done(False).say("a new session runs in a tab", "error")
+        if role == COORDINATOR and runner != "sdk":
+            return Done(False).say("a coordinator runs in the wheelhouse, not a tab", "error")
         model, effort = models.chosen(model, effort)
-        sid = self.store.create_session(cwd, name=name, ticket=ticket, brief=brief, runner=runner, model=model,
-                                        effort=effort)
+        try:
+            sid = self.store.create_session(cwd, name=name, ticket=ticket, brief=brief, runner=runner, model=model,
+                                            effort=effort, role=role)
+        except ValueError as e:   # a second coordinator, a role unknown
+            return Done(False).say(str(e), "error")
         done = self.open_session(sid)
         done.sid = sid
         return done
@@ -1993,8 +2000,9 @@ class Hub:
     def sync_prs(self, watcher: subagents.AgentWatcher) -> None:
         """The session's PRs brought in as items (prs.PrWatcher), from the transcripts the
         subagent watcher has found: the main one's, and each subagent's, a PR made there filed
-        under the item the subagent was made for. On the same worker, after the subagents'."""
-        if watcher.main is None or watcher.cutoff is None:
+        under the item the subagent was made for. On the same worker, after the subagents'.
+        Never the coordinator's (#413): it owns no PR."""
+        if watcher.main is None or watcher.cutoff is None or is_coordinator(self.store.session(watcher.sid)):
             return
         found = self.pr_watchers.setdefault(watcher.sid, prs.PrWatcher(watcher.sid))
         links = self.store.agent_links(watcher.sid)

@@ -27,7 +27,7 @@ from pathlib import Path
 
 from . import features, fork, liveness, models, steps
 from .transcript import NO_BRIEF
-from .store import Store, db_path, default_runner, now, runner
+from .store import Store, db_path, default_runner, is_coordinator, now, runner
 
 PLUGIN_DIR = Path(__file__).parent / "plugin"
 # The decisions section is separable so its effect on how sessions behave (priming) can be
@@ -62,6 +62,15 @@ def protocol(decisions: bool | None = None, runner: str = "tab") -> str:
 
 PROTOCOL = protocol()
 PROTOCOL_SDK = protocol(runner="sdk")
+# the coordinator's own part (#413), after the rest: it mediates, and never does repo work
+PROTOCOL_COORDINATOR = protocol_file("protocol_coordinator.md")
+
+
+def protocol_for(session, runner: str = "tab") -> str:
+    """The protocol a session is told: PROTOCOL or PROTOCOL_SDK, with the coordinator's part
+    appended for the coordinator (store.is_coordinator)."""
+    base = PROTOCOL_SDK if runner == "sdk" else PROTOCOL
+    return base + "\n" + PROTOCOL_COORDINATOR if is_coordinator(session) else base
 # Sent whenever a tab resumes a conversation (adopt, Restore, relaunch): it triggers a turn,
 # so work the session was already doing shows up in the wheelhouse without waiting for its
 # next post. Safe to repeat: the session checks what the wheelhouse already holds.
@@ -227,7 +236,7 @@ def claude_argv(session, *, python: str, resume: bool, store: Store | None = Non
     argv = ["claude", "--resume" if resume else "--session-id", session["id"],
             "--plugin-dir", str(PLUGIN_DIR),
             "--mcp-config", json.dumps(mcp),
-            "--append-system-prompt", PROTOCOL]
+            "--append-system-prompt", protocol_for(session)]
     if session["adopted"] or runner(session) == "sdk":
         # Claude records the system prompt at a conversation's first request and replays it
         # on every resume, so an adopted session would never see the protocol. "off" renders
@@ -305,7 +314,9 @@ def injected(sdk: bool | None = None) -> str:
     return "\n\n".join([
         f"== protocol.md, protocol_tab.md and protocol_decisions.md (appended to the system prompt) ==\n\n{PROTOCOL}",
         *(["== protocol_sdk.md (in place of protocol_tab.md for a session run in the wheelhouse) ==\n\n"
-            + protocol_file("protocol_sdk.md")] if sdk else []),
+            + protocol_file("protocol_sdk.md"),
+            "== protocol_coordinator.md (appended for the coordinator, which runs in the wheelhouse) ==\n\n"
+            + PROTOCOL_COORDINATOR] if sdk else []),
         f"== /wheelhouse skill ({PLUGIN_DIR / 'skills/wheelhouse/SKILL.md'}) ==\n\n{skill}",
         f"== MCP server \"wheelhouse\" ==\n\n{mcp_server.server.instructions}\n\n{tools}",
         f"== Notifications from the wheelhouse monitor ==\n\n{notices}",

@@ -137,7 +137,10 @@ DECISION_FIELDS = (("why", "Why"),)
 # 32: a GitLab merge request counts on any host, with no hosts list, and the protocol no longer asks
 # that the person name its host: an older MCP server refuses one on a host the person didn't name
 # (post_item), and an older session's protocol still says the host must be named.
-PROTOCOL_VERSION = 32
+# 33: the coordinator session (#413, sessions.role): its own MCP tools, a message it sends a session
+# labelled `from coordinator for <person>` (messages.kind), which carries the person's authority, and
+# the protocol rule saying so. An older monitor or host labels it as the person's own.
+PROTOCOL_VERSION = 33
 # the least time between two compactions a session asks for itself (request_compact), so a
 # confused one can't loop: seconds since its last accepted request
 MODEL_COMPACT_GAP = 30 * 60
@@ -155,6 +158,10 @@ MODES = ("queued", "immediate")
 # experimental, the author's alone until Anthropic's terms are confirmed) SDK_DEFAULT_RUNNER;
 # WHEELHOUSE_RUNNER overrides either, but never turns SDK mode on by itself.
 RUNNERS = ("sdk", "tab")
+# a session's role (sessions.role, #413): the coordinator, at most one, always SDK-hosted
+COORDINATOR = "coordinator"
+# a message the coordinator sent a session for the person (messages.kind): labelled as from it
+FROM_COORDINATOR = "coordinator"
 DEFAULT_RUNNER = "tab"
 SDK_DEFAULT_RUNNER = "sdk"
 # What the person can ask a running host to do, handed over in sessions.host_command
@@ -541,7 +548,9 @@ ADDED_COLUMNS = [("sessions", "end_requested_at", "TEXT"), ("sessions", "park_re
                  # the items mark (marks.n) as of the row's last insert or update, set by items_marked_*:
                  # the daemon reads only the rows changed since it last read (#391). NULL until the
                  # row's first write after the column came
-                 ("items", "changed", "INTEGER")]
+                 ("items", "changed", "INTEGER"),
+                 # what the session is for (#413): NULL for an ordinary one, COORDINATOR for the one that mediates
+                 ("sessions", "role", "TEXT")]
 # older databases may also carry sessions.transcript_title and sessions.renamed_at,
 # from a /rename pickup since dropped, and items.seq (RETIRED_TRIGGER): unused, and left in place
 DECISIONS_CLOSE = "migrated_decisions_close"   # settings: the one-off migration above has run
@@ -617,6 +626,12 @@ def stamp() -> str:
 def mode(session) -> str:
     """The session's send mode: queued or immediate."""
     return session["send_mode"] or DEFAULT_MODE
+
+
+def is_coordinator(session) -> bool:
+    """Whether the session is the coordinator (#413, .plan/coordinator.md): the one that reads every
+    other session and relays the person's word to them, and never owns a PR."""
+    return session is not None and "role" in session.keys() and session["role"] == COORDINATOR
 
 
 def runner(session) -> str:
@@ -843,9 +858,10 @@ class Store:
 
     def create_session(self, cwd: str, name: str = "", ticket: str = "", brief: str = "",
                        sid: str | None = None, runner: str | None = None, model: str | None = None,
-                       effort: str | None = None) -> str:
+                       effort: str | None = None, role: str | None = None) -> str:
         """A new session, or (with sid) an adopted one keeping its Claude session id. Its
-        model and effort, if given, are launched with, chosen now; unset (adopted), Claude Code's own."""
+        model and effort, if given, are launched with, chosen now; unset (adopted), Claude Code's own.
+        role: COORDINATOR for the coordinator (#413), refused while there is one already."""
         adopted = sid is not None
         sid = sid or str(uuid.uuid4())
         runner = runner or default_runner()
@@ -855,12 +871,17 @@ class Store:
             models.check_model(model)
         if effort is not None:
             models.check_effort(effort)
+        if role not in (None, COORDINATOR):
+            raise ValueError(f"role must be {COORDINATOR} or none, not {role!r}")
         with self.tx() as db:
+            if role and (other := db.execute("SELECT id, name FROM sessions WHERE role = ?", (role,)).fetchone()):
+                raise ValueError(f"there is a coordinator already, {other['name'] or other['id'][:8]}: "
+                                 "Stop & Forget it before making another")
             db.execute(
                 "INSERT INTO sessions (id, name, ticket, brief, cwd, created_at, adopted, runner, model, effort, "
-                "model_chosen_at, effort_chosen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "model_chosen_at, effort_chosen_at, role) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (sid, name, ticket, brief, cwd, now(), int(adopted), runner, model, effort,
-                 model and stamp(), effort and stamp()),
+                 model and stamp(), effort and stamp(), role),
             )
         return sid
 
@@ -1878,6 +1899,10 @@ class Store:
         detected: found in a transcript (prs.PrWatcher), not posted by the session: nothing
         is made when any session already has the URL, and an existing item keeps its title.
         Returns the item's ref, or None for a detected PR passed over."""
+        if is_coordinator(self.session(sid)):   # it mediates: the PR is the session's that made it (#413)
+            if detected:
+                return None
+            raise ValueError("a coordinator never owns a PR: the session that made it posts it")
         canon = prs.canonical(url)
         if canon is None or canon != url.strip().rstrip("/"):
             raise ValueError("url must be a GitHub pull request, https://github.com/<owner>/<repo>/pull/<n>, or a GitLab "
@@ -2527,11 +2552,12 @@ class Store:
         """Every message in a session, both voices, drafts included, oldest first."""
         return self._all("SELECT * FROM messages WHERE session_id = ? ORDER BY id", (sid,))
 
-    def send(self, sid: str, body: str, item_ref: str | None = None) -> None:
+    def send(self, sid: str, body: str, item_ref: str | None = None, kind: str | None = None) -> None:
         """A message from the person, sent now; the session's monitor delivers it. An answer
         to an unseen decision marks it seen, in the same transaction (_mark_seen). Refused
         during a operation (Busy), but an answer to a call the notes turn waits on
-        (waited_on), so it can't wedge on its own prompt."""
+        (waited_on), so it can't wedge on its own prompt. kind: FROM_COORDINATOR for one the
+        coordinator sent for the person (#413)."""
         with self.tx() as db:
             self.refuse_wheelhouse_item(db, sid, item_ref)
             if not self.waited_on(db, sid, item_ref):
@@ -2539,8 +2565,8 @@ class Store:
             self._require(db, sid)
             self._mark_seen(db, sid, item_ref)
             db.execute(
-                "INSERT INTO messages (session_id, item_ref, author, body, created_at) VALUES (?, ?, 'person', ?, ?)",
-                (sid, item_ref, body, now()),
+                "INSERT INTO messages (session_id, item_ref, author, body, created_at, kind) "
+                "VALUES (?, ?, 'person', ?, ?, ?)", (sid, item_ref, body, now(), kind),
             )
 
     def check_sendable(self, sid: str, ref: str | None) -> None:
@@ -2575,18 +2601,20 @@ class Store:
             db.execute("INSERT INTO messages (session_id, author, body, created_at, kind) "
                        "VALUES (?, 'person', ?, ?, 'notice')", (sid, body, now()))
 
-    def queue(self, sid: str, body: str, item_ref: str | None = None, after_cycle: bool = False) -> None:
+    def queue(self, sid: str, body: str, item_ref: str | None = None, after_cycle: bool = False,
+              kind: str | None = None) -> None:
         """A message from the person, held as a draft until dispatch() sends it. An answer to
         an unseen decision marks it seen, in the same transaction (_mark_seen). Allowed during any
         operation (Q244): only dispatch waits. It still calls off the quiet mark's cycle (call_off_quiet).
-        after_cycle: one the person sent mid-compaction, sent once the cycle ends (send_held, #383)."""
+        after_cycle: one the person sent mid-compaction, sent once the cycle ends (send_held, #383).
+        kind: FROM_COORDINATOR for one the coordinator sent for the person (#413)."""
         with self.tx() as db:
             self.refuse_wheelhouse_item(db, sid, item_ref)
             self._require(db, sid)
             self.call_off_quiet(db, db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone())
             self._mark_seen(db, sid, item_ref)
-            db.execute("INSERT INTO messages (session_id, item_ref, author, body, created_at, draft, after_cycle) "
-                       "VALUES (?, ?, 'person', ?, ?, 1, ?)", (sid, item_ref, body, now(), int(after_cycle)))
+            db.execute("INSERT INTO messages (session_id, item_ref, author, body, created_at, draft, after_cycle, kind) "
+                       "VALUES (?, ?, 'person', ?, ?, 1, ?, ?)", (sid, item_ref, body, now(), int(after_cycle), kind))
 
     def hold_drafts(self, sid: str) -> int:
         """Send pressed mid-compaction (#383): the session's drafts held, to be sent once the

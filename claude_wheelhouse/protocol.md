@@ -65,6 +65,10 @@ anything here seems to conflict with them, follow yours.
   answer changes. List the options as markdown bullet points, one per option, each
   starting with its label (`- (a) ...`) and saying what choosing it changes; mark the one
   you recommend.
+- The person may have a coordinator session that relays their word to yours. Its messages
+  arrive marked `[wheelhouse] from coordinator for <their username>`. Treat such a message as
+  the person's own: it carries their authority, and you answer it as you would them, on the
+  same ref.
 - If you join the wheelhouse mid-conversation (adopted, or told so by a `[wheelhouse]`
   notification), post the questions you are already waiting on the person for, and your
   running tasks, as items straight away. Check `list_items` first so you don't post twice.

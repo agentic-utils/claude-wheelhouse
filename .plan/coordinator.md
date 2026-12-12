@@ -1,0 +1,60 @@
+# Coordinator session: v0 design
+
+A coordinator is a wheelhouse session whose only job is to help Doug steer the others. It reads every session's items and conversations, keeps an inbox of the items that matter for Doug's current focus, and relays his instructions to the sessions that own the work. It never does repo work itself.
+
+v0 is for playing with for a few days. Anything that proves unneeded gets dropped, not polished.
+
+## What Doug sees
+
+- **Session list.** The coordinator is always the top row, in bold, above the ordering rules (parked included). There is at most one.
+- **Making one.** The New session dialog gets a "Coordinator" tick box. It is SDK-hosted and starts in the home directory, not a repo.
+- **Its inbox.** Selecting the coordinator filters the inbox to its own items plus the items it has flagged from other sessions. A flagged row is the real item, prefixed with its session's name, and shows the coordinator's one-line reason in Detail. Answering it, deleting it or opening it acts on the owning session's item, exactly as if Doug had clicked into that session.
+- **Focus.** Doug tells the coordinator his focus in chat ("today it's the Magento staging work and anything blocking a merge"). The coordinator flags and unflags to match. There is no focus UI in v0.
+- **Clicking through.** Every other session still works as today.
+
+## What the coordinator can do
+
+These MCP tools are new, and only a coordinator session gets them:
+
+| Tool | Does |
+|---|---|
+| `list_sessions()` | Every session: name, cwd, synopsis, state (running, idle, parked, dead), open question and task counts |
+| `list_all_items(since)` | Open items across every session, with session name, ref, kind, status and title; `since` limits it to changes after a time |
+| `read_item(session, ref)` | One item's body and thread |
+| `read_conversation(session, turns)` | The last N turns of a session's conversation, as text |
+| `flag(session, ref, why)` / `unflag(session, ref)` | Put an item in, or take it out of, the coordinator's inbox |
+| `send(session, text, ref)` | Send a message to a session, on an item ref or in general, through the same queue Doug's own sends use (`hub.send_or_queue`) |
+
+A coordinator's `send` arrives as `[wheelhouse] from coordinator for doug on REF:`, so the receiving session can tell it from Doug typing. The coordinator's protocol says it sends only what Doug asked it to send.
+
+## Tidying other sessions' inboxes
+
+Keeping the inbox lean is one of the coordinator's main jobs. Sessions post many items Doug doesn't need, and tuning every session's prompt is not worth it.
+
+- The coordinator watches every live session's items and judges which matter to Doug's focus.
+- From time to time, and whenever Doug asks, it posts a tidy-up question in its own inbox. The question summarises what it would clear, grouped by sort, for example "41 decisions you haven't opened, mostly #385 perf choices; 12 docs you've read; 6 tasks marked done". Each group is a bullet, and Doug can approve some groups and keep others.
+- Once Doug answers, the coordinator calls `tidy(session, refs, approval)`. `tidy` does exactly what Doug's Delete key does on each item: settled items are dismissed, questions and decisions are closed, and pinned items are skipped. `approval` must be the ref of the coordinator's own question, and that question must be answered, or `tidy` refuses. So no clean-up happens without Doug saying yes.
+- It never tidies an open question that is still waiting for Doug's answer, even when the approval covers it. It names such questions in the summary instead.
+
+## Waking it up
+
+The coordinator would cost a fortune if every item write in every session gave it a turn. Instead the daemon sends it a digest turn: `[wheelhouse] Activity since 11:20Z:` followed by one line per new or changed item in other sessions. A digest goes at most every 5 minutes, and only when something changed. `WHEELHOUSE_COORDINATOR_EVERY` overrides the 5 minutes. Doug's own messages to it wake it at once, as for any session.
+
+## Never owning PRs
+
+- The PR watcher skips the coordinator's transcript, and `post_item(kind="pr")` refuses for a coordinator.
+- Its protocol (`protocol_coordinator.md`, added on top of the SDK protocol) says: no repo changes, no builders or worktrees. To get work done, it sends a message to the session that owns the work, or asks Doug to start a new one.
+
+## Build
+
+Tracked in #413, in two stacked PRs:
+
+1. **The coordinator itself.** A `role` column on sessions, the tick box, top-row bold sort, the read and send tools, PR exclusion, and the protocol text with a protocol version bump.
+2. **Its inbox, tidying and digests.** A `flags` table (coordinator sid, session, ref, why, created), the inbox filter and row prefix, Detail's reason line, the `tidy` tool with its approval check, and the digest timer in the daemon.
+
+## Left out of v0
+
+- A focus field or focus UI.
+- Several coordinators, or one per project.
+- The coordinator starting, parking or ending sessions itself.
+- Rolling up decisions (D items). They are only flagged if the coordinator thinks Doug should see one.

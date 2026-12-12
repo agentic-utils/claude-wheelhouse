@@ -12,7 +12,7 @@ sort's own order. Pure: no Textual, no store."""
 import functools
 import re
 
-from .store import FINISHED_RANK, SETTLED_RANK, _neg_time, inbox_rank, ranked_status
+from .store import FINISHED_RANK, SETTLED_RANK, _neg_time, inbox_rank, is_coordinator, ranked_status
 
 UP, DOWN, STAR = "▲", "▼", "*"
 MANUAL = "manual"   # pos_group of a row placed with ordering off
@@ -208,20 +208,22 @@ def session_key(spec: str, s, running: bool, at: int, name: str = "", context: i
     first, then the latest activity; under another column (name, its natural key; context, its
     size in tokens; the open questions, unseen decisions and drafts, their counts), by it, then
     as under dot*; a context not known yet last either way. Parked sessions keep to the foot
-    under every sort."""
+    under every sort. The coordinator (#413) heads the list ahead of all of it, parked or not:
+    its band, -1, comes before every other session's 0."""
+    band = -1 if is_coordinator(s) else 0
     if not spec:
-        return keyed(s, MANUAL, 0, (s["parked"],), at)
+        return keyed(s, MANUAL, band, (s["parked"],), at)
     col, mark = parse(spec)
     last = Desc(field(s, "last_at") or s["created_at"])
     if col not in SESSION_COLUMNS[1:]:   # dot*
         value = (s["parked"], not running)
-        return keyed(s, f"{spec}|{value!r}", 0, value, (last, at))   # ties (one second): creation order
+        return keyed(s, f"{spec}|{value!r}", band, value, (last, at))   # ties (one second): creation order
     x = natural_name(name) if col == "session" else context if col == "ctx" else \
         field(s, {"questions": "open_questions", "decisions": "unseen_decisions", "drafts": "drafts"}[col]) or 0
     unknown = x is None   # only a context can be: not read yet, or none
     x = 0 if unknown else x
     value = (s["parked"], unknown, Desc(x) if mark == DOWN else x)
-    return keyed(s, f"{spec}|{value!r}", 0, value, (not running, last, at))
+    return keyed(s, f"{spec}|{value!r}", band, value, (not running, last, at))
 
 
 def drop(order: list, tokens: dict, moved, before=None, after=None, shown=None,

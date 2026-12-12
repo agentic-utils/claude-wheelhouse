@@ -435,6 +435,10 @@ FEATURES: tuple[Feature, ...] = (
             note="A session whose wheelhouse MCP server started on older code than the wheelhouse's (a pull and a "
                  "restart since) shows ⟳, needs relaunch, and Relaunch all (Alt+Shift+L) now stops and starts "
                  "it again too: so a pull, a restart and Relaunch all land every session on the new code."),
+    Feature("coordinator", UNRELEASED, ADVANCED, when="sdk",
+            note="New session's Coordinator box starts the coordinator: a session in the wheelhouse that reads every "
+                 "other session's items and conversation and relays your word to them, labelled as from it for you. "
+                 "It heads the session list in bold, and never touches a repo or owns a PR. At most one."),
 
 )
 

@@ -10,7 +10,7 @@ import sys
 import time
 
 from . import steps
-from .store import GONE_TEXT, Store
+from .store import FROM_COORDINATOR, GONE_TEXT, Store
 
 POLL_SECONDS = 2
 # Claude Code cuts a monitor notification at 500 characters and appends "...(truncated)"
@@ -42,8 +42,14 @@ def _where(m) -> str:
     return "(from the wheelhouse)" if _notice(m) else f"on {m['item_ref']}" if m["item_ref"] else "(general)"
 
 
+def sender(m, person: str) -> str:
+    """Who a message is from as a session is told it: the person, or the coordinator for them (#413),
+    whose word carries the person's authority (protocol.md)."""
+    return f"coordinator for {person}" if "kind" in m.keys() and m["kind"] == FROM_COORDINATOR else person
+
+
 def format_message(m, person: str | None = None) -> str:
-    head = "[wheelhouse] " if _notice(m) else f"[wheelhouse] from {person or getpass.getuser()} {_where(m)}: "
+    head = "[wheelhouse] " if _notice(m) else f"[wheelhouse] from {sender(m, person or getpass.getuser())} {_where(m)}: "
     return head + _block(m, LINE_LIMIT - len(head))
 
 
@@ -70,14 +76,16 @@ def format_batch(msgs, person: str | None = None) -> tuple[str, int]:
     person = person or getpass.getuser()
     if len(msgs) == 1:
         return format_message(msgs[0], person), 1
+    senders = {sender(m, person) for m in msgs}
+    one = senders.pop() if len(senders) == 1 else None   # the person's and the coordinator's: each block says whose
     for n in range(len(msgs), 0, -1):
         if n == 1:
             rest = f"{SEP}… {len(msgs) - 1} more follow in the next notification"
-            head = f"[wheelhouse] from {person} {_where(msgs[0])}: "
+            head = f"[wheelhouse] from {sender(msgs[0], person)} {_where(msgs[0])}: "
             return head + _block(msgs[0], LINE_LIMIT - len(head) - len(rest)) + rest, 1
         rest = f"{SEP}… {len(msgs) - n} more follow in the next notification" if n < len(msgs) else ""
-        head = f"[wheelhouse] from {person}, {len(msgs)} answers: "
-        wheres = [f"{_where(m)}: " for m in msgs[:n]]
+        head = f"[wheelhouse] from {one}, {len(msgs)} answers: " if one else f"[wheelhouse] {len(msgs)} answers: "
+        wheres = [f"{'' if one else 'from ' + sender(m, person) + ' '}{_where(m)}: " for m in msgs[:n]]
         room = LINE_LIMIT - len(head) - len(rest) - len(SEP) * (n - 1) - sum(map(len, wheres))
         widths = _widths([len(" ⏎ ".join(m["body"].splitlines())) for m in msgs[:n]], room)
         if widths:
