@@ -36,7 +36,7 @@ from pathlib import Path
 from . import features, liveness, models, plan_usage, steps, transcript, transcript_usage
 from .launch import after_compaction, opening_prompt, protocol_for, transcript_exists
 from .monitor import REQUEST_TEXT, request_text, sender
-from .store import (CLOSED, COMPACT_QUESTION, COMPACT_QUESTION_DONE, HOST_QUESTION, NOTES_WAIT, SessionGone, compacted_note, compacting_now, operating, requested_expired, Store, COMPACT_TIMEOUT, PARK_WITHIN, callback_url, db_path,
+from .store import (CLOSED, is_coordinator, COMPACT_QUESTION, COMPACT_QUESTION_DONE, HOST_QUESTION, NOTES_WAIT, SessionGone, compacted_note, compacting_now, operating, requested_expired, Store, COMPACT_TIMEOUT, PARK_WITHIN, callback_url, db_path,
                     mcp_named, mcp_question, mcp_server, now, runner, wheelhouse_question)
 
 POLL_SECONDS = 1.0
@@ -216,16 +216,18 @@ def where(m) -> str:
     return f"on {m['item_ref']}" if m["item_ref"] else "(general)"
 
 
-def format_turn(msgs, person: str | None = None) -> str:
+def format_turn(msgs, person: str | None = None, ids: bool = False) -> str:
     """The person's messages sent since the last turn, as one user turn. No length limit
-    here: the host types them, it doesn't print notifications."""
+    here: the host types them, it doesn't print notifications. ids: each of the person's own
+    messages says its id, for the coordinator's close_session (#416)."""
     person = person or getpass.getuser()
     parts = []
     for m in msgs:
         if "kind" in m.keys() and m["kind"] == "notice":
             parts.append(f"[wheelhouse] {m['body']}")
         else:
-            parts.append(f"[wheelhouse] from {sender(m, person)} {where(m)}:\n{m['body']}")
+            said = f" (message {m['id']})" if ids and not ("kind" in m.keys() and m["kind"]) else ""
+            parts.append(f"[wheelhouse] from {sender(m, person)} {where(m)}{said}:\n{m['body']}")
     return "\n\n".join(parts)
 
 
@@ -896,7 +898,7 @@ class Host:
             for m in turn:
                 if m["item_ref"]:
                     refs[m["item_ref"]] = max(refs.get(m["item_ref"], 0), m["id"])
-            text = format_turn(turn, self.person)
+            text = format_turn(turn, self.person, ids=is_coordinator(session))
             running = [t for t in self.sent.values() if t.person]
             if running:   # may be taken up into the person's turn running, and only the last is answered
                 text += "\n\n" + midturn_note([r for t in running for r in t.refs if r not in refs], list(refs))

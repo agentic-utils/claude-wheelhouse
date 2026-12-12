@@ -218,7 +218,8 @@ def test_protocol_shows_everything_a_session_receives(db_file):
         "post_item", "update_item", "reply", "set_synopsis", "set_doc_dirs", "get_input", "list_items", "park_session", "end_session", "write_handoff", "request_compact",
         "request_mcp_signin", "suggest_command", "set_watchdog", "quiet",
         # the coordinator's alone (#413)
-        "list_sessions", "list_all_items", "read_item", "read_conversation", "send", "flag", "unflag", "tidy"}
+        "list_sessions", "list_all_items", "read_item", "read_conversation", "send", "flag", "unflag", "tidy",
+        "send_queue", "close_session"}
     assert launch.PROTOCOL_COORDINATOR in text, "the coordinator's protocol"
 
 

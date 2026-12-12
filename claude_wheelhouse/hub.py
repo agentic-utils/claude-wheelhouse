@@ -73,6 +73,49 @@ def send_or_queue(store: Store, sid: str, ref: str, text: str, now: bool = False
     store.queue(sid, text, ref, after_cycle=after, kind=kind)
     return "queued"
 
+def send_queue(store: Store, sid: str, dead: bool, late: str = "") -> "Done":
+    """A session's queue, sent as one message (Hub.send_queue, the Send button; the
+    coordinator's send_queue, #416); a dead one's stays queued (#62), a compacting one's is held
+    to go once it ends (#383). Refused (Busy) during any other operation. late: what the note
+    adds when it isn't running (Hub.late)."""
+    if dead and not store.drafts(sid):
+        return Done(False).say("nothing queued for that session")
+    s = store.session(sid)
+    if s is None:
+        raise SessionGone(sid)
+    if dead:
+        return Done(False).say(f"{display_name(s)} isn't running: {wake_verb(s)} it first", "warning")
+    try:
+        n = store.dispatch(sid)
+    except Busy as e:   # mid-compaction: held to go once it ends (#383)
+        if e.kind != "compact":
+            raise
+        if not store.hold_drafts(sid):
+            return Done(False).say("nothing queued for that session")
+        return Done().say(CYCLE_HELD.format(name=display_name(s)))
+    return Done(bool(n)).say(f"sent {n} to {s['name'] or short(sid)}{late}" if n
+                             else "nothing queued for that session")
+
+
+def force(store: Store, sid: str, what: str, stop: Callable | None = None) -> "Done":
+    """Park or Forget now, without the session's own steps (Hub.force; the coordinator's
+    close_session, for one not running, #416): a running one is stopped first (stop, by
+    default Hub.stop_process), then parked or its row deleted. Refused (Busy) during an operation."""
+    s = store.session(sid)   # Park now and "Just stop it": Interrupt is the way out of an operation (Q245)
+    if s is None:
+        raise SessionGone(sid)
+    store.check_busy(sid, "park" if what != "end" else "stop and forget")
+    try:
+        (stop or Hub.stop_process)(s)
+    except OSError as e:
+        return Done(False).say(f"couldn't stop {display_name(s)}: {e}", "error")
+    if what == "end":
+        store.end(sid)
+    else:
+        store.set_parked(sid, True)
+    return Done()
+
+
 def close_item(store: Store, sid: str, ref: str, closed: bool, status: str | None = None) -> "Done":
     """Hub.close, for a caller with no hub: the coordinator's tidy (#413) closes as Delete does."""
     item = store.item(sid, ref)
@@ -1393,19 +1436,8 @@ class Hub:
 
     @refusable
     def force(self, sid: str, what: str) -> Done:
-        """Park or Forget now, without the session's own steps: a running one is stopped
-        first (stop_process), then parked or its row deleted."""
-        s = self.row(sid)   # Park now and "Just stop it": Interrupt is the way out of an operation (Q245)
-        self.store.check_busy(sid, "park" if what != "end" else "stop and forget")
-        try:
-            self.stop_process(s)
-        except OSError as e:
-            return Done(False).say(f"couldn't stop {display_name(s)}: {e}", "error")
-        if what == "end":
-            self.store.end(sid)
-        else:
-            self.store.set_parked(sid, True)
-        return Done()
+        """Park or Forget now, without the session's own steps (force)."""
+        return force(self.store, sid, what, self.stop_process)
 
     @refusable
     def unpark(self, sid: str) -> Done:
@@ -1495,20 +1527,7 @@ class Hub:
     @refusable
     def send_queue(self, sid: str) -> Done:
         """A session's queue, sent as one message; a dead one's stays queued (#62)."""
-        if self.dead(sid) and not self.store.drafts(sid):
-            return Done(False).say("nothing queued for that session")
-        if self.dead(sid):
-            s = self.row(sid)
-            return Done(False).say(f"{display_name(s)} isn't running: {wake_verb(s)} it first", "warning")
-        try:
-            n = self.store.dispatch(sid)
-        except Busy as e:   # mid-compaction: held to go once it ends (#383)
-            if e.kind != "compact":
-                raise
-            if not self.store.hold_drafts(sid):
-                return Done(False).say("nothing queued for that session")
-            return Done().say(CYCLE_HELD.format(name=display_name(self.row(sid))))
-        return Done(bool(n)).say(f"sent {self.sent_note(sid, n)}" if n else "nothing queued for that session")
+        return send_queue(self.store, sid, self.dead(sid), self.late(sid))
 
     def send_all(self) -> Done:
         """Every queue but a dead or parked session's, which stays queued until it's relaunched

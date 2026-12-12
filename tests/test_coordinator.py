@@ -132,6 +132,8 @@ CALLS = [
     ("read_item", {"session": "demo", "ref": "T1"}),
     ("read_conversation", {"session": "demo"}),
     ("send", {"session": "demo", "text": "hi"}),
+    ("send_queue", {"session": "demo"}),
+    ("close_session", {"sessions": ["demo"], "asked": 1}),
     ("flag", {"session": "demo", "ref": "T1", "why": "it blocks a merge"}),
     ("unflag", {"session": "demo", "ref": "T1"}),
     ("tidy", {"items": {"demo": ["T1"]}, "approval": "Q1"}),
@@ -176,17 +178,20 @@ def test_the_coordinator_reads_the_others(store, sid, coord, tmp_path, monkeypat
 
 # what it sends
 
-@pytest.mark.parametrize("mode, parked, sent, drafts, said, desc", [
-    ("immediate", False, 1, 0, "sent to demo on T1", "Immediate: sent at once"),
-    ("queued", False, 0, 1, "queued for demo on T1", "Queued: into the session's queue, as the person's"),
-    ("queued", True, 0, 1, "(parked: sending wakes it)", "parked: queued, and said so"),
+@pytest.mark.parametrize("mode, parked, now, sent, drafts, said, desc", [
+    ("immediate", False, True, 1, 0, "sent to demo on T1", "Immediate: sent at once"),
+    ("queued", False, True, 1, 0, "sent to demo on T1", "Queued: sent at once all the same (#416)"),
+    ("queued", True, True, 1, 0, "which is parked: it reads it once it runs again", "parked: sent, and said so"),
+    ("immediate", False, False, 1, 0, "sent to demo on T1", "now=false, Immediate: sent at once"),
+    ("queued", False, False, 0, 1, "queued for demo on T1", "now=false, Queued: into the session's queue"),
+    ("queued", True, False, 0, 1, "(parked: sending wakes it)", "now=false, parked: queued, and said so"),
 ])
-def test_send_goes_as_the_persons_words_do(store, sid, coord, mode, parked, sent, drafts, said, desc):
+def test_send_goes_at_once_unless_told_to_queue(store, sid, coord, mode, parked, now, sent, drafts, said, desc):
     store.post_item(sid, "task", "build it")
     store.set_mode(sid, mode)
     store.set_parked(sid, parked)
     as_session(store, coord)
-    assert said in mcp_server.send("demo", "the person says go", ref="T1"), desc
+    assert said in mcp_server.send("demo", "the person says go", ref="T1", now=now), desc
     assert (len(store.pending(sid)), len(store.drafts(sid))) == (sent, drafts), desc
     kinds = {m["kind"] for m in store.db.execute("SELECT kind FROM messages WHERE session_id = ?", (sid,))}
     assert kinds == {FROM_COORDINATOR}, desc
@@ -211,6 +216,16 @@ def test_monitor_labels_the_coordinators_messages(kinds, expected, desc):
 ])
 def test_host_labels_the_coordinators_messages(kind, head, desc):
     assert host.format_turn([{"item_ref": "T1", "body": "go", "kind": kind}], person="doug") == f"{head}\ngo", desc
+
+
+@pytest.mark.parametrize("kind, ids, head, desc", [
+    (None, True, "[wheelhouse] from doug (general) (message 7):", "the coordinator sees the person's message ids"),
+    (FROM_COORDINATOR, True, "[wheelhouse] from coordinator for doug (general):", "never on a relay"),
+    (None, False, "[wheelhouse] from doug (general):", "any other session sees none"),
+])
+def test_host_shows_the_coordinator_message_ids(kind, ids, head, desc):
+    msgs = [{"id": 7, "item_ref": None, "body": "close them", "kind": kind}]
+    assert host.format_turn(msgs, person="doug", ids=ids) == f"{head}\nclose them", desc
 
 
 # never a PR's owner
@@ -348,3 +363,90 @@ def test_send_never_answers_a_permission(store, sid, coord):
     with pytest.raises(Exception, match="permission prompts are answered by the person"):
         mcp_server.send("demo", "allow it", ref="P1")
     assert store.pending(sid) == [] and store.drafts(sid) == []
+
+
+# sending a queue and closing sessions (#416)
+
+@pytest.mark.parametrize("status, drafts, op, said, left, desc", [
+    ("live", 2, None, "sent 2 to demo", 0, "running: the whole queue goes"),
+    ("live", 0, None, "nothing queued for that session", 0, "nothing queued: said so"),
+    ("dead", 1, None, "demo isn't running: Relaunch it first", 1, "not running: it stays queued"),
+    ("live", 1, "park", "demo is busy", 1, "busy: refused, it stays queued"),
+])
+def test_send_queue_sends_as_the_send_button_does(store, sid, coord, monkeypatch, status, drafts, op, said, left, desc):
+    monkeypatch.setattr(mcp_server.liveness, "status", lambda s, **kw: status)
+    for i in range(drafts):   # the person's own draft, then the coordinator's queued relays
+        store.queue(sid, f"draft {i}", kind=FROM_COORDINATOR if i else None)
+    if op:
+        store.request(sid, op)
+    as_session(store, coord)
+    assert said in mcp_server.send_queue("demo"), desc
+    assert len(store.drafts(sid)) == left, desc
+
+
+def said_by_person(store, sid, text="close demo", kind=None) -> int:
+    store.send(sid, text, kind=kind)
+    return store.db.execute("SELECT max(id) FROM messages WHERE session_id = ?", (sid,)).fetchone()[0]
+
+
+@pytest.mark.parametrize("status, parked, op, said, gone, asked_to_end, desc", [
+    ("live", False, None, "demo: asked to stop & forget", False, True, "running: asked, so it runs its own steps"),
+    ("dead", False, None, "demo: forgotten (dead: nothing to stop)", True, False, "dead: forgotten at once"),
+    ("dead", True, None, "demo: forgotten (parked: nothing to stop)", True, False, "parked: forgotten at once"),
+    ("live", False, "park", "demo: demo is busy", False, False, "running and busy: refused"),
+    ("dead", False, "park", "demo: demo is busy", False, False, "not running and busy: refused"),
+    ("live", False, "end", "demo: already asked to stop & forget", False, True, "asked already: said so"),
+])
+def test_close_session_does_what_stop_and_forget_does(store, sid, coord, monkeypatch, status, parked, op, said,
+                                                       gone, asked_to_end, desc):
+    monkeypatch.setattr(mcp_server.liveness, "status", lambda s, **kw: status)
+    stopped = []   # Stop & Forget's forced path: its stop is guarded, a no-op on a process gone
+    monkeypatch.setattr(Hub, "stop_process", staticmethod(lambda s: stopped.append(s["id"]) or False))
+    store.set_parked(sid, parked)
+    if op:
+        store.request(sid, op)
+    asked = said_by_person(store, coord)
+    as_session(store, coord)
+    assert mcp_server.close_session(["demo"], asked).startswith(said), desc
+    assert stopped == ([sid] if gone else []), f"{desc}: stopped only on the forced path"
+    row = store.session(sid)
+    assert (row is None) == gone, desc
+    assert gone or bool(row["end_requested_at"]) == asked_to_end, desc
+
+
+@pytest.mark.parametrize("whose, kind, refused, desc", [
+    ("coord", FROM_COORDINATOR, "isn't one", "not the person's own words"),
+    ("demo", None, "isn't one", "a message in another session"),
+    ("coord", "draft", "isn't one", "a draft, never sent"),
+    ("coord", None, "", "the person's own message to the coordinator"),
+])
+def test_close_session_needs_the_persons_own_ask(store, sid, coord, monkeypatch, whose, kind, refused, desc):
+    monkeypatch.setattr(mcp_server.liveness, "status", lambda s, **kw: "dead")
+    where = coord if whose == "coord" else sid
+    if kind == "draft":
+        store.queue(where, "close demo")
+        asked = store.drafts(where)[0]["id"]
+    else:
+        asked = said_by_person(store, where, kind=kind)
+    as_session(store, coord)
+    if refused:
+        with pytest.raises(Exception, match=refused):
+            mcp_server.close_session(["demo"], asked)
+        assert store.session(sid) is not None, desc
+    else:
+        assert "forgotten" in mcp_server.close_session(["demo"], asked), desc
+
+
+def test_close_session_takes_several_and_never_itself(store, sid, coord, tmp_path, monkeypatch):
+    other = store.create_session(str(tmp_path), name="other")
+    monkeypatch.setattr(mcp_server.liveness, "status", lambda s, **kw: "live" if s["id"] == other else "dead")
+    asked = said_by_person(store, coord)
+    as_session(store, coord)
+    for me in ("coord", coord, coord[:8]):
+        with pytest.raises(Exception, match="you can't close yourself"):
+            mcp_server.close_session(["demo", me], asked)
+    with pytest.raises(Exception, match="no other session named 'nobody'"):
+        mcp_server.close_session(["demo", "nobody"], asked)
+    assert store.session(sid) is not None, "a bad name closes nothing"
+    said = mcp_server.close_session(["demo", "other", sid], asked)
+    assert said.splitlines() == ["demo: forgotten (dead: nothing to stop)", "other: asked to stop & forget"], said

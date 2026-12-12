@@ -23,7 +23,9 @@ These MCP tools are new, and only a coordinator session gets them:
 | `read_item(session, ref)` | One item's body and thread |
 | `read_conversation(session, turns)` | The last N turns of a session's conversation, as text |
 | `flag(session, ref, why)` / `unflag(session, ref)` | Put an item in, or take it out of, the coordinator's inbox |
-| `send(session, text, ref)` | Send a message to a session, on an item ref or in general, through the same queue Doug's own sends use (`hub.send_or_queue`) |
+| `send(session, text, ref, now)` | Send a message to a session, on an item ref or in general (`hub.send_or_queue`). By default it goes at once, whatever the session's send mode (#416); `now=false` queues it by the mode, as Doug's own sends go |
+| `send_queue(session)` | Send a session's whole queue, as Doug's Send button does (`hub.send_queue`) |
+| `close_session(sessions, asked)` | Close sessions Doug asked it to close, as his Stop & Forget does: a running one is asked, so it runs its own session-end steps; one not running is forgotten at once (`hub.force`). `asked` is the id of Doug's own message asking for it, which the coordinator's turns show as `(message N)` |
 
 A coordinator's `send` arrives as `[wheelhouse] from coordinator for doug on REF:`, so the receiving session can tell it from Doug typing. The coordinator's protocol says it sends only what Doug asked it to send.
 
