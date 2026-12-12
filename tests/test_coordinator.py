@@ -190,6 +190,7 @@ CALLS = [
     ("send", {"session": "demo", "text": "hi"}),
     ("send_queue", {"session": "demo"}),
     ("close_session", {"sessions": ["demo"], "asked": 1}),
+    ("park_sessions", {"sessions": ["demo"], "asked": 1}),
     ("flag", {"session": "demo", "ref": "T1", "why": "it blocks a merge"}),
     ("unflag", {"session": "demo", "ref": "T1"}),
     ("tidy", {"items": {"demo": ["T1"]}, "approval": "Q1"}),
@@ -506,3 +507,50 @@ def test_close_session_takes_several_and_never_itself(store, sid, coord, tmp_pat
     assert store.session(sid) is not None, "a bad name closes nothing"
     said = mcp_server.close_session(["demo", "other", sid], asked)
     assert said.splitlines() == ["demo: forgotten (dead: nothing to stop)", "other: asked to stop & forget"], said
+
+
+@pytest.mark.parametrize("status, how, parked, op, compact, said, forced, asked_to_park, desc", [
+    ("live", "tab", False, None, False, "demo: asked to park", False, True, "running: asked, so it runs its own steps"),
+    ("live", "sdk", False, None, True, "demo: asked to park, then compact", False, True, "hosted: compact once parked"),
+    ("live", "tab", False, None, True, "demo: runs in a terminal tab, where compaction isn't offered", False, False,
+     "a tab: compact refused, as Park's"),
+    ("dead", "tab", False, None, False, "demo: parked (dead: nothing to stop)", True, False, "dead: parked at once"),
+    ("dead", "tab", True, None, False, "demo: parked already", False, False, "parked already: left"),
+    ("live", "tab", False, "park", False, "demo: already asked to park", False, True, "asked already: said so"),
+    ("live", "tab", False, "end", False, "demo: demo is busy", False, False, "running and busy: refused"),
+    ("dead", "tab", False, "end", False, "demo: demo is busy", False, False, "not running and busy: refused"),
+])
+def test_park_sessions_does_what_park_does(store, sid, coord, monkeypatch, status, how, parked, op, compact, said,
+                                           forced, asked_to_park, desc):
+    monkeypatch.setattr(mcp_server.liveness, "status", lambda s, **kw: status)
+    stopped = []   # Park's forced path: its stop is guarded, a no-op on a process gone
+    monkeypatch.setattr(Hub, "stop_process", staticmethod(lambda s: stopped.append(s["id"]) or False))
+    store.set_runner(sid, how)
+    store.set_parked(sid, parked)
+    if op:
+        store.request(sid, op)
+    asked = said_by_person(store, coord, "park demo")
+    as_session(store, coord)
+    assert mcp_server.park_sessions(["demo"], asked, compact).startswith(said), desc
+    assert stopped == ([sid] if forced else []), f"{desc}: stopped only on the forced path"
+    row = store.session(sid)
+    assert bool(row["parked"]) == (parked or forced), desc
+    assert bool(row["park_requested_at"]) == asked_to_park, desc
+    assert bool(row["park_compact"]) == (asked_to_park and compact), desc
+
+
+def test_park_sessions_needs_the_persons_ask_and_never_itself(store, sid, coord, tmp_path, monkeypatch):
+    other = store.create_session(str(tmp_path), name="other")
+    monkeypatch.setattr(mcp_server.liveness, "status", lambda s, **kw: "live" if s["id"] == other else "dead")
+    as_session(store, coord)
+    with pytest.raises(Exception, match="asking for this park; .* isn't one"):
+        mcp_server.park_sessions(["demo"], said_by_person(store, coord, kind=FROM_COORDINATOR))
+    asked = said_by_person(store, coord, "park demo and other")
+    for me in (COORDINATOR_NAME, coord, coord[:8]):
+        with pytest.raises(Exception, match="you can't park yourself"):
+            mcp_server.park_sessions(["demo", me], asked)
+    with pytest.raises(Exception, match="no other session named 'nobody'"):
+        mcp_server.park_sessions(["demo", "nobody"], asked)
+    assert not store.session(sid)["parked"], "a bad name parks nothing"
+    said = mcp_server.park_sessions(["demo", "other", sid], asked)
+    assert said.splitlines() == ["demo: parked (dead: nothing to stop)", "other: asked to park"], said

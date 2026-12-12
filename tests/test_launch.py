@@ -219,7 +219,7 @@ def test_protocol_shows_everything_a_session_receives(db_file):
         "request_mcp_signin", "suggest_command", "set_watchdog", "quiet",
         # the coordinator's alone (#413)
         "list_sessions", "list_all_items", "read_item", "read_conversation", "send", "flag", "unflag", "tidy",
-        "send_queue", "close_session"}
+        "send_queue", "close_session", "park_sessions"}
     assert launch.PROTOCOL_COORDINATOR in text, "the coordinator's protocol"
 
 

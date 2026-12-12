@@ -449,8 +449,8 @@ FEATURES: tuple[Feature, ...] = (
                  "all they start, so other work on the machine keeps the rest (Linux)."),
     Feature("coordinator-controls", UNRELEASED, ADVANCED, when="sdk",
             note="The coordinator sends its messages at once, whatever the session's send mode, sends a "
-                 "session's queue when you ask, and closes the sessions you ask it to close, as Stop & Forget "
-                 "does. It acts on a clear request without asking again, and asks the session that owns the "
+                 "session's queue when you ask, and closes or parks the sessions you ask it to, as Stop & Forget "
+                 "and Park do. It acts on a clear request without asking again, and asks the session that owns the "
                  "code for a control it lacks."),
 
 )

@@ -144,7 +144,9 @@ DECISION_FIELDS = (("why", "Why"),)
 # daemon's activity digest turns, and the protocol text naming them. An older coordinator has none.
 # 35: the coordinator closes sessions and sends their queues (#416): close_session, send_queue,
 # send's now, message ids in its turns, and the protocol's rules on acting for the person.
-PROTOCOL_VERSION = 35
+# 36: the coordinator parks sessions the person names (#420): park_sessions, and the protocol rule
+# to use it. An older coordinator asks each session to park itself.
+PROTOCOL_VERSION = 36
 # the least time between two compactions a session asks for itself (request_compact), so a
 # confused one can't loop: seconds since its last accepted request
 MODEL_COMPACT_GAP = 30 * 60

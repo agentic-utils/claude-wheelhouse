@@ -116,8 +116,9 @@ the designs. Read the matching `.plan/` doc before changing a feature it covers.
   prefixes their titles, Detail shows `flag_why`, and `bar_session` acts on a flagged item's own
   session. `tidy` closes as Delete does (`hub.close_item`, `hub.delete_family`, `store.closable`)
   only with a question of its own the person answered (`Store.person_said`), which it then closes.
-  `send` goes at once by default (`now`); `send_queue` and `close_session` (#416) share the Send button's
-  and Stop & Forget's code (`hub.send_queue`, `hub.force`, `Store.request`), `close_session` only with
+  `send` goes at once by default (`now`); `send_queue`, `close_session` (#416) and `park_sessions` (#420)
+  share the Send button's, Stop & Forget's and Park's code (`hub.send_queue`, `hub.force`, `Store.request`;
+  the last two through `mcp_server.act_on` and `targets`), `close_session` and `park_sessions` only with
   the id of the person's own message asking for it, which `host.format_turn` shows the coordinator. `Hub.digest_coordinator` sends it the activity digest
   (`features.coordinator_every`, `COORDINATOR_EVERY`).
 - `monitor.py` and `plugin/`: the tab session's plugin monitor and `/wheelhouse` skill.
