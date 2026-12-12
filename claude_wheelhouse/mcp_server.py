@@ -596,7 +596,7 @@ def close_one(s) -> str:
         return f"{name}: already asked to stop & forget"
     try:
         if liveness.status(s) in hub.RUNNING:   # it runs its own session-end steps
-            _store.request(s["id"], "end")
+            _store.request(s["id"], "end", cycle=not hub.needs_relaunch(s))   # as Hub.ask
             return f"{name}: asked to stop & forget"
         done = hub.force(_store, s["id"], "end")
     except SessionGone:
@@ -618,7 +618,7 @@ def close_session(sessions: list[str], asked: int) -> str:
     asked_by(asked)
     if not sessions:
         raise ValueError("sessions must name at least one session")
-    me = _store.session(_sid)
+    me = _store.session(_sid)   # named() never finds it: say why rather than "no other session"
     if any(n.strip() in (_sid, hub.display_name(me)) or (len(n.strip()) >= 8 and _sid.startswith(n.strip()))
            for n in sessions):
         raise ValueError("you can't close yourself: the person closes the coordinator")
