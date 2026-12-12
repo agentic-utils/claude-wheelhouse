@@ -2323,7 +2323,9 @@ class Store:
         return [r["body"] for r in self._all("SELECT DISTINCT body FROM items WHERE kind = 'doc'", ())]
 
     def items(self, sid: str | None = None, include_closed: bool = True) -> list[sqlite3.Row]:
-        sql = """SELECT i.*, s.name AS session_name FROM items i JOIN sessions s ON s.id = i.session_id
+        # flag_why: why the coordinator flagged it (#413), as the daemon's inbox rows carry it
+        sql = """SELECT i.*, s.name AS session_name, (SELECT f.why FROM flags f WHERE f.session_id = i.session_id
+                 AND f.ref = i.ref LIMIT 1) AS flag_why FROM items i JOIN sessions s ON s.id = i.session_id
                  WHERE (? IS NULL AND s.parked = 0) OR i.session_id = ?"""
         rows = self._all(sql, (sid, sid))
         if not include_closed:
@@ -2369,16 +2371,19 @@ class Store:
     def changed_between(self, since: str, until: str, but: str) -> list[sqlite3.Row]:
         """The items of every session but one (the coordinator's) created or changed at or after
         since and before until, oldest change first, with their session's name: the coordinator's
-        digest (#413, Hub.digest_coordinator). Never one the wheelhouse posted itself."""
+        digest (#413, Hub.digest_coordinator). Never one the wheelhouse posted itself, nor one
+        finished (closed, dismissed or deleted, by its session, the person's Delete or a tidy):
+        a tidy of 40 items costs no 40-line digest."""
         rows = self._all("SELECT i.*, s.name AS session_name FROM items i JOIN sessions s ON s.id = i.session_id "
                          "WHERE i.updated_at >= ? AND i.updated_at < ? AND i.session_id != ? "
                          "ORDER BY i.updated_at, i.id", (since, until, but))
-        return [r for r in rows if not wheelhouse_item(r["answer"])]
+        return [r for r in rows if not wheelhouse_item(r["answer"]) and standing(r) != "finished"]
 
-    def flag_why(self, sid: str, ref: str) -> str | None:
-        """Why the coordinator flagged an item, None if it hasn't."""
-        row = self._one("SELECT why FROM flags WHERE session_id = ? AND ref = ?", (sid, ref))
-        return row and row["why"]
+    def person_said(self, sid: str, ref: str) -> bool:
+        """Whether the person has said anything on an item, sent, in their own words: not a draft,
+        nor a notice, a run's output or the coordinator's relay. tidy's approval (#413) needs it."""
+        return self._one("SELECT 1 FROM messages WHERE session_id = ? AND item_ref = ? AND author = 'person' "
+                         "AND draft = 0 AND kind IS NULL LIMIT 1", (sid, ref)) is not None
 
     def set_item_order(self, group: str, keys: list[tuple]) -> None:
         """The person's order for a group of items, (session, ref) in order, or (session, ref,
@@ -2846,6 +2851,17 @@ def spared(item) -> bool:
     (T125, reversing D102). Nothing runs out of sight."""
     return item["status"] == "running" and item["dismissed"] != DELETED
 
+
+# what Delete closes, and what Ctrl+R reopening makes it
+CLOSABLE = {"question": "answered", "decision": "seen", "command": "open"}
+
+
+def closable(item) -> bool:
+    """What Delete acts on, in the app and in the coordinator's tidy (#413): a question, decision,
+    doc or PR whatever its status (a PR only off the inbox, never on GitHub), a task or subagent
+    once it has settled (SETTLED), dismissed or not."""
+    return item["kind"] in CLOSABLE or item["kind"] in ("doc", "pr") or (
+        item["kind"] in DISMISSABLE and item["status"] in SETTLED[item["kind"]])
 
 def touch(db, sid: str, ref: str) -> None:
     """An item's row written unchanged, inside a write: the items_marked_update trigger stamps it

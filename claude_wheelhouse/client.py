@@ -127,11 +127,6 @@ class LocalClient(Hub):
         if sid and is_coordinator(self.store.session(sid)):
             items = sorted(items + self.store.flagged(sid), key=lambda r: inbox_rank(r, processing))
         return Inbox(items, processing, queued, self.store.awaiting())
-
-    def flag_why(self, sid: str, ref: str) -> str | None:
-        """Why the coordinator flagged an item for the person, None if it hasn't (#413)."""
-        return self.store.flag_why(sid, ref)
-
     def item(self, sid: str, ref: str):
         return self.store.item(sid, ref)
 
@@ -903,12 +898,6 @@ class RemoteClient:
             items = [it for it in self.items
                      if (it["session_id"] == sid if sid else not it["session_parked"])]
         return self.sets._replace(items=items)
-
-    def flag_why(self, sid: str, ref: str) -> str | None:
-        """Why the coordinator flagged an item for the person, None if it hasn't (#413)."""
-        item = self.item(sid, ref)
-        return item and item.get("flag_why")
-
     def item(self, sid: str, ref: str):
         self.catch_up()
         return self.by_key.get((sid, ref))

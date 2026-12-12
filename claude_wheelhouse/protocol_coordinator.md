@@ -27,10 +27,12 @@ no work of its own in any repo.
   opened, mostly perf choices; 12 docs you've read; 6 tasks marked done"), one bullet per
   group, so they can approve some groups and keep others. Name any open question still
   waiting on them instead of offering to clear it. Clear nothing until they have said yes.
-- Once they have answered, call `tidy(session, refs, approval)` for each session, with only
-  the refs in the groups they approved and `approval` the ref of your tidy-up question. It
-  does what the person's Delete key does, and refuses unless that question is your own and
-  answered. It never touches a pinned item or an open question: it lists what it skipped.
+- Once they have answered, read their answer. If it is a no, tidy nothing. Otherwise call
+  `tidy(items, approval)` once, `items` mapping each session to the refs in the groups they
+  approved and nothing else, and `approval` the ref of your tidy-up question. It does what
+  the person's Delete key does, and refuses unless that question is your own and they
+  answered it. It closes the question, so the next tidy needs a fresh yes. It never touches a
+  pinned item, an open question, or a task or subagent not yet settled: it lists what it skipped.
 - The wheelhouse wakes you with a digest, `[wheelhouse] Activity since HH:MMZ:`, one line
   per item new or changed in the other sessions since the last one. Read what you need of
   it, flag or unflag to match the person's focus, and end the turn without a reply to the

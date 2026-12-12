@@ -80,7 +80,7 @@ from .knurl import KnurlRender
 from .splitter import SlotSplitter, Splitter, fit
 from textual.css.scalar import Unit
 from .tour import LIT as tour_lit, NOTES, PAUSED, ROWS as tour_rows, SHUN as tour_shun, TOPUP, TOUR, Tour, offered, opening
-from .store import (COORDINATOR, DEFAULT_THEN, FROM_COORDINATOR, is_coordinator, DELETED, DISMISSABLE, FINISHED_RANK, PARENTS, RUNNABLE, SETTLED, SETTLED_RANK, SessionGone, Store, db_path, default_runner,
+from .store import (CLOSABLE, COORDINATOR, DEFAULT_THEN, closable, FROM_COORDINATOR, is_coordinator, DELETED, DISMISSABLE, FINISHED_RANK, PARENTS, RUNNABLE, SETTLED, SETTLED_RANK, SessionGone, Store, db_path, default_runner,
                     family, inbox_rank, mcp_servers, mode, pinned, runner, spared, stamp, standing)
 from .unsent import Unsent
 
@@ -186,15 +186,6 @@ RENDERING = ("note", "_rendering…_")
 CONVERSATION_RETRY = 2   # seconds before a conversation fetch that brought nothing (unreachable, busy) is tried again
 READING = "_reading…_"   # a conversation while it's fetched off the loop (WheelhouseApp.conversation)
 READING_DIALOG = "reading…"   # a dialog's place while what it shows is read (Reading, #391)
-CLOSABLE = {"question": "answered", "decision": "seen", "command": "open"}   # what Delete closes, and what Ctrl+R reopening makes it
-
-
-def closable(item) -> bool:
-    """What Delete acts on: a question, decision, doc or PR whatever its status (a PR only off
-    the inbox, never on GitHub), a task or subagent once it has settled (store.SETTLED),
-    dismissed or not."""
-    return item["kind"] in CLOSABLE or item["kind"] in ("doc", "pr") or (
-        item["kind"] in DISMISSABLE and item["status"] in SETTLED[item["kind"]])
 
 
 def completed(item, busy=frozenset()) -> bool:
@@ -7064,6 +7055,9 @@ class WheelhouseApp(App):
         found, processing, queued, awaiting = self.client.inbox(self.filter_sid)
         busy = queued | awaiting
         found = self.listable(found, busy)   # a Delete's rows gone already (#234); autocleanse's hidden (#235)
+        # why the coordinator flagged each row it did (#413), from the rows as read, for Detail: a
+        # flag's change touches its row, so a paint skipped as unchanged leaves these right
+        self.flag_whys = {(it["session_id"], it["ref"]): why for it in found if (why := ordering.field(it, "flag_why"))}
         compacting, dead = self.compacting(), self.lifeless_sids()
         every = self.client.all_items() if self.item_sort == ordering.ITEMS_DEFAULT else None
         # all it reads (#268): the same as at the last paint, and nothing moving, shows the same
@@ -7206,6 +7200,8 @@ class WheelhouseApp(App):
         cells = tuple(plain(c) for c in cells)
         self.cells_kept[key] = (on, cells)
         return cells
+
+    flag_whys: dict = {}   # (session, ref): why the coordinator flagged it, as paint_items last read (#413)
 
     SELECTION_STATE = (4, 5, 15, 16)   # items_state's selected, pin, cursor_key and items_cursor
 
@@ -8004,7 +8000,7 @@ class WheelhouseApp(App):
                 and f"{self.selected[0]}|{self.selected[1]}" not in table.rows:
             blocks[0] = ("head", blocks[0][1] + " · *Hidden from the inbox*")   # picked by search, or a module (#273)
         if not shown and not self.viewing and self.selected and self.selected[1] \
-                and (why := self.client.flag_why(*self.selected)):   # the coordinator's reason (#413)
+                and (why := self.flag_whys.get(self.selected)):   # the coordinator's reason (#413), read with the rows
             at = 1 if blocks and blocks[0][0] == "head" else 0
             blocks = [*blocks[:at], ("note", f"_Flagged by the coordinator: {why}_"), *blocks[at:]]
         if editor is not None:
@@ -10477,7 +10473,8 @@ class WheelhouseApp(App):
         coordinator's inbox, a flagged item's selected: its own session's, as if followed (#413)."""
         if boxed(screen):
             return screen.sid
-        if self.filter_sid and self.selected and self.selected[1] and self.selected[0] != self.filter_sid:
+        if self.filter_sid and self.selected and self.selected[1] and self.selected[0] != self.filter_sid \
+                and any(s["id"] == self.selected[0] for s in self.sessions):   # and still there, as focus_sid asks
             return self.selected[0]
         return self.focus_sid()
 

@@ -113,54 +113,110 @@ async def test_a_flagged_row_acts_on_its_owners_item(store, sid, coord, monkeypa
     assert store.pending(coord) == [], "never to the coordinator"
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("selected, expected, desc", [
+    ("flagged", "owner", "a flagged item: its own session's"),
+    ("own", "coord", "its own item: the coordinator's"),
+    ("gone", "coord", "a flagged item whose session has gone: the coordinator's, as focus_sid keeps it"),
+])
+async def test_the_send_bar_follows_a_flagged_item(store, sid, coord, selected, expected, desc):
+    store.post_item(sid, "task", "build it")
+    store.post_item(coord, "task", "its own")
+    store.flag(coord, sid, "T1", "the merge waits on it")
+    app = WheelhouseApp(store)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        app.follow(coord)
+        await pilot.pause()
+        app.selected = {"flagged": (sid, "T1"), "own": (coord, "T1"), "gone": ("not-a-session", "T1")}[selected]
+        assert app.bar_session(app.screen) == {"owner": sid, "coord": coord}[expected], desc
+
+
 # tidy
+
+def answered(store, coord, by_person=True, status="answered") -> str:
+    """A tidy-up question of the coordinator's, answered: by the person's own message, or not."""
+    ref = store.post_item(coord, "question", "tidy up demo?")
+    if by_person:
+        store.send(coord, "yes, all of it", ref)
+    store.update_item(coord, ref, status=status)
+    return ref
+
 
 @pytest.mark.parametrize("approval, refused, desc", [
     ("", "approval must be the ref of your tidy-up question", "no approval"),
     ("Q9", "approval Q9 isn't one of your own questions", "a question it never posted"),
     ("T1", "approval T1 isn't one of your own questions", "its own task, not a question"),
     ("Q1", "approval Q1 is open, not answered", "its question, not yet answered"),
-    ("Q2", "approval Q2 is closed, not answered", "its question, closed unanswered"),
-    ("Q3", None, "its question, answered"),
+    ("Q2", "approval Q2 is closed", "its question, closed unanswered"),
+    ("Q3", "approval Q3 has no answer from the person", "marked answered by the coordinator alone"),
+    ("Q4", None, "its question, answered by the person"),
+    ("#Q4", None, "its question, as #Q4"),
 ])
 def test_tidy_needs_an_answered_question_of_its_own(store, sid, coord, approval, refused, desc):
     store.post_item(sid, "task", "done with", status="done")
-    store.post_item(sid, "question", "the other session's own")
-    store.post_item(sid, "question", "and its second")
-    store.post_item(sid, "question", "and its third")   # demo has a Q3: never the coordinator's approval
+    for _ in range(4):   # demo has Q1 to Q4 too: never the coordinator's approval
+        store.post_item(sid, "question", "the other session's own")
     store.post_item(coord, "task", "its own task")
-    for status in ("open", "closed", "answered"):
-        ref = store.post_item(coord, "question", "tidy up demo?")
-        if status != "open":
-            store.update_item(coord, ref, status=status)
+    store.post_item(coord, "question", "tidy up demo?")                       # Q1: open
+    answered(store, coord, by_person=False, status="closed")                   # Q2
+    answered(store, coord, by_person=False)                                    # Q3
+    answered(store, coord)                                                     # Q4
     as_session(store, coord)
     if refused:
         with pytest.raises(Exception, match=refused):
-            mcp_server.tidy("demo", ["T1"], approval)
+            mcp_server.tidy({"demo": ["T1"]}, approval)
         assert store.item(sid, "T1")["dismissed"] is None, f"{desc}: nothing cleared"
     else:
-        assert mcp_server.tidy("demo", ["T1"], approval) == "tidied 1 in demo: T1", desc
+        assert mcp_server.tidy({"demo": ["T1"]}, approval).splitlines() == [
+            "tidied 1 in demo: T1", "Q4 closed: a next tidy needs a fresh yes"], desc
         assert store.item(sid, "T1")["dismissed"] == "done", desc
+
+
+def test_an_approval_is_used_once(store, sid, coord):
+    store.post_item(sid, "task", "one", status="done")
+    store.post_item(sid, "task", "two", status="done")
+    ok = answered(store, coord)
+    as_session(store, coord)
+    mcp_server.tidy({"demo": ["T1"]}, ok)
+    assert store.item(coord, ok)["status"] == "closed", "the approval closed once used"
+    with pytest.raises(Exception, match=f"approval {ok} is closed"):
+        mcp_server.tidy({"demo": ["T2"]}, ok)
+    assert store.item(sid, "T2")["dismissed"] is None, "a second tidy needs a fresh yes"
 
 
 def test_tidy_does_what_delete_does_and_skips_the_rest(store, sid, coord):
     store.post_item(sid, "task", "done with", status="done")                      # T1: dismissed
     store.post_item(sid, "task", "kept", status="done", pinned=True)              # T2: pinned, skipped
     store.post_item(sid, "task", "parent", status="done")                         # T3: its child an open question
+    store.post_item(sid, "task", "under way", status="running")                   # T4: Delete refuses it
+    store.post_item(sid, "task", "stuck", status="blocked")                       # T5: and this
     store.post_item(sid, "question", "still open")                                # Q1: skipped
     store.post_item(sid, "question", "under the parent")                          # Q2
     store.post_item(sid, "question", "answered already", status="answered")       # Q3: closed
     store.post_item(sid, "decision", "chose sqlite", why="local; undo by config")  # D1: closed
     store.db.execute("UPDATE items SET parent_ref = 'T3' WHERE session_id = ? AND ref = 'Q2'", (sid,))
-    ok = store.post_item(coord, "question", "tidy up demo?")
-    store.update_item(coord, ok, status="answered")
+    ok = answered(store, coord)
     as_session(store, coord)
-    said = mcp_server.tidy("demo", ["T1", "T2", "T3", "Q1", "Q3", "D1", "T7", "T1"], ok)
-    assert said == ("tidied 3 in demo: T1, Q3, D1; skipped T2 (pinned), T3 (an open question under it, waiting on "
-                    "the person), Q1 (an open question, waiting on the person), T7 (no such item)"), said
+    said = mcp_server.tidy({"demo": ["T1", "T2", "T3", "T4", "T5", "Q1", "Q3", "D1", "T7", "T1"]}, ok)
+    assert said.splitlines()[0] == (
+        "tidied 3 in demo: T1, Q3, D1; skipped T2 (pinned), T3 (an open question under it, waiting on the person), "
+        "T4 (a running task: its status is its session's to set), T5 (a blocked task: its status is its session's "
+        "to set), Q1 (an open question, waiting on the person), T7 (no such item)"), said
     status = {r["ref"]: (r["status"], r["dismissed"]) for r in store.items(sid)}
     assert status["T1"] == ("done", "done") and status["D1"][0] == "closed" and status["Q3"][0] == "closed", status
     assert status["Q1"] == status["Q2"] == ("open", None) and status["T2"] == status["T3"] == ("done", None), status
+    assert status["T4"] == ("running", None) and status["T5"] == ("blocked", None), status
+
+
+def test_tidy_checks_every_session_before_clearing(store, sid, coord):
+    store.post_item(sid, "task", "done with", status="done")
+    ok = answered(store, coord)
+    as_session(store, coord)
+    with pytest.raises(Exception, match="no other session named 'nobody'"):
+        mcp_server.tidy({"demo": ["T1"], "nobody": ["T1"]}, ok)
+    assert store.item(sid, "T1")["dismissed"] is None and store.item(coord, ok)["status"] == "answered", \
+        "nothing cleared, the approval kept"
 
 
 # digests
@@ -209,6 +265,22 @@ def test_digest_cadence(store, sid, coord, digests):
     assert len(notices()) == 1, "within 5 minutes of the last look"
     hub.digest_coordinator(at=900)
     assert notices()[1] == "Activity since 11:05Z:\ndemo T1 task [done] build it", notices()
+
+
+def test_digest_leaves_out_what_was_cleared(store, sid, coord, digests):
+    hub, notices, clock = digests
+    hub.digest_coordinator(at=0)
+    for i in range(3):
+        store.post_item(sid, "task", f"t{i}", status="done")
+    store.post_item(sid, "question", "kept open")
+    close_item(store, sid, "T1", True)                       # the person's Delete
+    store.update_item(sid, "T2", status="dropped")
+    close_item(store, sid, "T2", True)                       # a tidy's, the same call
+    for ref in ("T1", "T2", "T3", "Q1"):
+        at_minute(store, sid, ref, 1)
+    clock["now"] = "2026-12-12T11:05:00+00:00"
+    hub.digest_coordinator(at=300)
+    assert notices() == ["Activity since 11:00Z:\ndemo T3 task [done] t2\ndemo Q1 question [open] kept open"], notices()
 
 
 @pytest.mark.parametrize("every, change, desc", [

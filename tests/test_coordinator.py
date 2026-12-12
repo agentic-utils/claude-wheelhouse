@@ -134,7 +134,7 @@ CALLS = [
     ("send", {"session": "demo", "text": "hi"}),
     ("flag", {"session": "demo", "ref": "T1", "why": "it blocks a merge"}),
     ("unflag", {"session": "demo", "ref": "T1"}),
-    ("tidy", {"session": "demo", "refs": ["T1"], "approval": "Q1"}),
+    ("tidy", {"items": {"demo": ["T1"]}, "approval": "Q1"}),
 ]
 
 

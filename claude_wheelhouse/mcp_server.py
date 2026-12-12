@@ -15,7 +15,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from . import authcheck, docroots, fingerprint, hub, liveness, monitor, steps, transcript, watchdog
-from .store import (FROM_COORDINATOR, GONE_TEXT, SessionGone, Store, family, is_coordinator, mcp_named, mcp_servers,
+from .store import (FROM_COORDINATOR, GONE_TEXT, SessionGone, Store, closable, family, is_coordinator, mcp_named,
+                    mcp_servers,
                     pinned, redacted, runner, standing, wheelhouse_item)
 
 HEARTBEAT_SECONDS = 30
@@ -597,32 +598,47 @@ def open_question(item) -> bool:
     return item["kind"] == "question" and item["status"] == "open"
 
 
-def approved_by(approval: str) -> None:
-    """tidy's check: approval names one of this session's own questions, answered by the person.
-    ValueError saying what's wrong otherwise."""
+def approved_by(approval: str) -> str:
+    """tidy's check: approval names one of this session's own questions, answered by the person
+    (a message of theirs on it, not the coordinator's own word) and not yet used by a tidy. Its
+    ref, or ValueError saying what's wrong."""
     how = "post a tidy-up question of your own, and call tidy once the person has answered it"
     if not approval.strip():
         raise ValueError(f"approval must be the ref of your tidy-up question: {how}")
-    item = _store.item(_sid, approval.strip())
+    ref = _store.resolve_ref(_sid, approval.strip().lstrip("#"))
+    item = _store.item(_sid, ref)
     if item is None or item["kind"] != "question" or wheelhouse_item(item["answer"]):
-        raise ValueError(f"approval {approval} isn't one of your own questions: {how}")
+        raise ValueError(f"approval {ref} isn't one of your own questions: {how}")
+    if item["status"] == "closed":
+        raise ValueError(f"approval {ref} is closed: a tidy has used it, or it was never answered. {how}")
     if item["status"] != "answered":
-        raise ValueError(f"approval {approval} is {item['status']}, not answered: wait for the person's answer")
+        raise ValueError(f"approval {ref} is {item['status']}, not answered: wait for the person's answer")
+    if not _store.person_said(_sid, ref):
+        raise ValueError(f"approval {ref} has no answer from the person: wait for theirs")
+    return ref
 
 
-@coordinator_tool
-def tidy(session: str, refs: list[str], approval: str) -> str:
-    """Coordinator only. Clear items from another session's inbox, exactly as the person's
-    Delete key does: a settled task, subagent, doc or PR dismissed, a question or decision
-    closed, an item's children with it. Only with the person's yes: approval is the ref of your
-    own tidy-up question, which they must have answered, and refs only what they approved.
-    Pinned items and questions still open (waiting on the person) are never touched: they come
-    back as skipped. session: its name or id."""
-    approved_by(approval)
-    s = named(session)
+def tidy_skip(item, kin: list) -> str | None:
+    """Why tidy leaves an item alone, None if it clears it: what Delete refuses (store.closable),
+    what it would ask the person first (pinned, an open question, one under it), or nothing to do."""
+    if item is None or wheelhouse_item(item["answer"]):
+        return "no such item"
+    if not closable(item):
+        return f"a {item['status']} {item['kind']}: its status is its session's to set"
+    if pinned(item):
+        return "pinned"
+    if open_question(item):
+        return "an open question, waiting on the person"
+    if any(map(open_question, kin)):
+        return "an open question under it, waiting on the person"
+    return "finished already" if standing(item) == "finished" else None
+
+
+def tidy_one(s, refs: list[str]) -> str:
+    """tidy for one session: what it cleared and what it skipped, and why."""
     sid, done, skipped = s["id"], [], []
     rows = _store.items(sid)
-    for given in dict.fromkeys(r.strip() for r in refs if r.strip()):
+    for given in dict.fromkeys(r.strip().lstrip("#") for r in refs if r.strip()):
         try:
             ref = _store.resolve_ref(sid, given)
         except ValueError as e:
@@ -630,10 +646,7 @@ def tidy(session: str, refs: list[str], approval: str) -> str:
             continue
         item = _store.item(sid, ref)
         kin = [] if item is None else family(rows, ref)
-        why = ("no such item" if item is None or wheelhouse_item(item["answer"]) else "pinned" if pinned(item)
-               else "an open question, waiting on the person" if open_question(item)
-               else "an open question under it, waiting on the person" if any(map(open_question, kin))
-               else "finished already" if standing(item) == "finished" else None)
+        why = tidy_skip(item, kin)
         if why is None:
             try:
                 if kin:
@@ -649,6 +662,24 @@ def tidy(session: str, refs: list[str], approval: str) -> str:
     return "; ".join(part for part in (f"tidied {len(done)} in {name}: {', '.join(done)}" if done
                                        else f"tidied nothing in {name}",
                                        f"skipped {', '.join(skipped)}" if skipped else "") if part)
+
+
+@coordinator_tool
+def tidy(items: dict[str, list[str]], approval: str) -> str:
+    """Coordinator only. Clear items from other sessions' inboxes, exactly as the person's Delete
+    key does: a settled task or subagent, a doc or PR dismissed, a question or decision closed,
+    an item's children with it. items: each session's name or id, with the refs of its items to
+    clear, only those in the groups the person approved. approval: the ref of your own tidy-up
+    question, which the person must have answered. It is used once: tidy closes it, so the next
+    tidy needs a fresh yes. Never touched, and listed as skipped: a pinned item, a question still
+    open, one with an open question under it, and a task or subagent not yet settled."""
+    ref = approved_by(approval)
+    if not items:
+        raise ValueError("items must name a session and its refs to clear")
+    targets = [(named(session), refs) for session, refs in items.items()]   # every name checked before any clears
+    said = [tidy_one(s, refs) for s, refs in targets]
+    _store.update_item(_sid, ref, status="closed")
+    return "\n".join(said) + f"\n{ref} closed: a next tidy needs a fresh yes"
 
 
 def _heartbeat() -> None:
