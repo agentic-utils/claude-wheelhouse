@@ -132,6 +132,9 @@ CALLS = [
     ("read_item", {"session": "demo", "ref": "T1"}),
     ("read_conversation", {"session": "demo"}),
     ("send", {"session": "demo", "text": "hi"}),
+    ("flag", {"session": "demo", "ref": "T1", "why": "it blocks a merge"}),
+    ("unflag", {"session": "demo", "ref": "T1"}),
+    ("tidy", {"items": {"demo": ["T1"]}, "approval": "Q1"}),
 ]
 
 

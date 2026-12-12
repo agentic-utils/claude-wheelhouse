@@ -83,7 +83,8 @@ the designs. Read the matching `.plan/` doc before changing a feature it covers.
   start, and in `launch.run` before it execs Claude Code; never in the daemon, which the app
   waits on; a tab
   gets it on run's line as `--nice`, as wt.exe starts it with a fresh environment; conftest's
-  `reniced` fakes `os.nice`). The README's Settings table lists them.
+  `reniced` fakes `os.nice`), and the least time between the coordinator's digests,
+  `coordinator_every()` (`COORDINATOR_EVERY`; 5 minutes by default, 0 for off). The README's Settings table lists them.
 - `launch.py`: Windows Terminal tabs (`wt.exe` through `cmd.exe`, in the user's own
   window, `window_name`), the `claude` command line, and the protocol text injected into
   a session. Every launch passes `clean_env()`, which drops a parent Claude Code
@@ -102,7 +103,13 @@ the designs. Read the matching `.plan/` doc before changing a feature it covers.
   the head of the session list (`ordering.session_key`'s band), never a PR's owner
   (`Store.post_pr`, `Hub.sync_prs`). What it sends goes through `hub.send_or_queue` with
   `messages.kind` `store.FROM_COORDINATOR`, labelled `from coordinator for <person>`
-  (`monitor.sender`).
+  (`monitor.sender`). Its inbox (#413 part 2): `flags` rows (`Store.flag`, which touches the item,
+  `store.touch`, so the daemon's delta carries it) put another session's item there; `client.inbox`
+  adds them for the coordinator (`Store.flagged`, the daemon's `flag_why` column), `item_cells`
+  prefixes their titles, Detail shows `flag_why`, and `bar_session` acts on a flagged item's own
+  session. `tidy` closes as Delete does (`hub.close_item`, `hub.delete_family`, `store.closable`)
+  only with a question of its own the person answered (`Store.person_said`), which it then closes. `Hub.digest_coordinator` sends it the activity digest
+  (`features.coordinator_every`, `COORDINATOR_EVERY`).
 - `monitor.py` and `plugin/`: the tab session's plugin monitor and `/wheelhouse` skill.
 - `adopt.py`: adopting a session the wheelhouse didn't launch.
 - `fork.py`: forking a session (`Hub.fork`): its transcript copied by the Agent SDK's

@@ -73,6 +73,37 @@ def send_or_queue(store: Store, sid: str, ref: str, text: str, now: bool = False
     store.queue(sid, text, ref, after_cycle=after, kind=kind)
     return "queued"
 
+def close_item(store: Store, sid: str, ref: str, closed: bool, status: str | None = None) -> "Done":
+    """Hub.close, for a caller with no hub: the coordinator's tidy (#413) closes as Delete does."""
+    item = store.item(sid, ref)
+    if item is None:
+        if store.session(sid) is None:
+            raise SessionGone(sid)
+        raise KeyError(f"no item {ref} in this session")
+    if closed and standing(item) == "finished":
+        return Done(False)
+    if status is not None and (item["kind"] not in ("question", "decision", "command")
+                               or status not in STATUSES[item["kind"]]):
+        raise ValueError(f"{ref} can't be reopened as {status}")
+    if not closed:   # Ctrl+R: one deleted with its parent comes back too
+        store.undelete(sid, ref)
+    if item["kind"] == "decision":
+        store.close_decision(sid, ref, closed, status)
+    elif item["kind"] == "command":
+        store.close_command(sid, ref, closed, status)
+    elif item["kind"] in DISMISSABLE:
+        store.dismiss(sid, ref, closed)
+    else:
+        store.update_item(sid, ref, status="closed" if closed else status or "answered")
+    return Done()
+
+
+def delete_family(store: Store, sid: str, ref: str) -> "Done":
+    """Hub.delete_family, for a caller with no hub (close_item)."""
+    store.delete_children(sid, ref)
+    return close_item(store, sid, ref, True)
+
+
 def held(e: Busy, s) -> bool:
     """Whether a send refused as busy (e) is held for the compaction's end instead (#383): the
     cycle alone is under way (not an op around it), and the session's code queues (can_queue)."""
@@ -356,6 +387,32 @@ class Done:
         return self
 
 
+DIGEST_LINES = 40   # the most items one coordinator digest lists, then how many more
+
+
+@dataclass
+class Digest:
+    """The coordinator's activity digests (#413, Hub.digest_coordinator): for which coordinator,
+    the start of the window not yet told (store time, UTC), and when the next may go (epoch seconds)."""
+    sid: str
+    since: str
+    due: float
+
+
+def item_line(name: str, r) -> str:
+    """One item as the coordinator reads it (#413), in a digest and in list_all_items: its
+    session's name, ref, kind, status and title."""
+    return f"{name} {r['ref']} {r['kind']} [{r['status']}] {r['title']}"
+
+
+def digest_text(since: str, rows: list) -> str:
+    """A digest's text, without the [wheelhouse] mark: one line per item changed, at most DIGEST_LINES."""
+    lines = [item_line(r["session_name"] or r["session_id"][:8], r) for r in rows[:DIGEST_LINES]]
+    if len(rows) > DIGEST_LINES:
+        lines.append(f"... and {len(rows) - DIGEST_LINES} more: list_all_items(since=\"{since}\") lists the open ones")
+    return f"Activity since {since[11:16]}Z:\n" + "\n".join(lines)
+
+
 def context_mark(tokens: int) -> int:
     """The highest context threshold (CONTEXT_FIRST, then each CONTEXT_STEP) tokens has reached; 0 below the first."""
     return 0 if tokens < CONTEXT_FIRST else CONTEXT_FIRST + (tokens - CONTEXT_FIRST) // CONTEXT_STEP * CONTEXT_STEP
@@ -470,6 +527,8 @@ class Hub:
         # the tab sessions' keepalive (keep_warm), by session: as the host keeps its own
         self.warmth: dict[str, Warmth] = {}
         self.keepalive_for = features.keepalive_hours() * 3600   # seconds; 0: no keepalive
+        self.digest_every = features.coordinator_every() * 60   # seconds; 0: no digests (#413)
+        self.digest: Digest | None = None
         # the context threshold each session was last told of (tell_context), and its newest
         # compaction then, by session: seeded at first sight, so a restart never tells a big
         # session what it was already past
@@ -1733,26 +1792,7 @@ class Hub:
         """Close a question or decision, or reopen it: a question as answered, a decision as
         seen, or as `status` (Ctrl+Z putting back the status it had). Dismiss a settled task or
         subagent, or bring it back. One finished already has nothing to close."""
-        item = self.store.item(sid, ref)
-        if item is None:
-            self.row(sid)   # SessionGone if that's why
-            raise KeyError(f"no item {ref} in this session")
-        if closed and standing(item) == "finished":
-            return Done(False)
-        if status is not None and (item["kind"] not in ("question", "decision", "command")
-                                   or status not in STATUSES[item["kind"]]):
-            raise ValueError(f"{ref} can't be reopened as {status}")
-        if not closed:   # Ctrl+R: one deleted with its parent comes back too
-            self.store.undelete(sid, ref)
-        if item["kind"] == "decision":
-            self.store.close_decision(sid, ref, closed, status)
-        elif item["kind"] == "command":
-            self.store.close_command(sid, ref, closed, status)
-        elif item["kind"] in DISMISSABLE:
-            self.store.dismiss(sid, ref, closed)
-        else:
-            self.store.update_item(sid, ref, status="closed" if closed else status or "answered")
-        return Done()
+        return close_item(self.store, sid, ref, closed, status)
 
     def set_pinned(self, sid: str, ref: str, pinned: bool) -> Done:
         """The person pins an item or clears its pin (Store.set_pinned)."""
@@ -1778,8 +1818,7 @@ class Hub:
         """Delete on an item with children, confirmed: its children deleted (Store.delete_children),
         so they stay off the inbox when they change, a running one orphaned instead, then the item
         closed as Delete closes it."""
-        self.store.delete_children(sid, ref)
-        return self.close(sid, ref, True)
+        return delete_family(self.store, sid, ref)
 
     # the transcripts
 
@@ -1909,6 +1948,35 @@ class Hub:
                     w.sent = at
             except (SessionGone, sqlite3.OperationalError):   # ended meanwhile, or a locked database: next tick
                 continue
+
+    def digest_coordinator(self, at: float | None = None) -> None:
+        """The coordinator told what changed in the other sessions (#413): a notice listing each
+        item new or changed since the last (digest_text), at most every digest_every seconds
+        (features.coordinator_every; 0, never) and only when something changed. Only to a live
+        coordinator, not parked or mid-operation (a compaction included): until it is, what
+        changed waits for the next. A coordinator first seen starts the window: nothing before
+        it is told. Each window is half-open in store time, so an item written as one closes
+        is told in the next."""
+        at = time.time() if at is None else at
+        s = next((s for s in self.sessions if is_coordinator(s)), None)
+        if self.digest_every <= 0 or s is None:
+            self.digest = None
+            return
+        if self.digest is None or self.digest.sid != s["id"]:
+            self.digest = Digest(s["id"], store_now(), at + self.digest_every)
+            return
+        if at < self.digest.due or s["parked"] or self.statuses.get(s["id"]) not in ("live", "stalled") or operating(s):
+            return
+        until = store_now()
+        try:
+            rows = self.store.changed_between(self.digest.since, until, s["id"])
+            if rows:
+                self.store.notice(s["id"], digest_text(self.digest.since, rows))
+        except (SessionGone, sqlite3.OperationalError):   # forgotten meanwhile, or a locked database: next tick
+            return
+        self.digest.due = at + self.digest_every
+        if rows:
+            self.digest.since = until
 
     def tell_context(self) -> None:
         """Each session told its context size (context_notice) as it passes CONTEXT_FIRST and

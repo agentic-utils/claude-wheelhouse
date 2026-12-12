@@ -80,7 +80,7 @@ from .knurl import KnurlRender
 from .splitter import SlotSplitter, Splitter, fit
 from textual.css.scalar import Unit
 from .tour import LIT as tour_lit, NOTES, PAUSED, ROWS as tour_rows, SHUN as tour_shun, TOPUP, TOUR, Tour, offered, opening
-from .store import (COORDINATOR, DEFAULT_THEN, FROM_COORDINATOR, is_coordinator, DELETED, DISMISSABLE, FINISHED_RANK, PARENTS, RUNNABLE, SETTLED, SETTLED_RANK, SessionGone, Store, db_path, default_runner,
+from .store import (CLOSABLE, COORDINATOR, DEFAULT_THEN, closable, FROM_COORDINATOR, is_coordinator, DELETED, DISMISSABLE, FINISHED_RANK, PARENTS, RUNNABLE, SETTLED, SETTLED_RANK, SessionGone, Store, db_path, default_runner,
                     family, inbox_rank, mcp_servers, mode, pinned, runner, spared, stamp, standing)
 from .unsent import Unsent
 
@@ -186,15 +186,6 @@ RENDERING = ("note", "_rendering…_")
 CONVERSATION_RETRY = 2   # seconds before a conversation fetch that brought nothing (unreachable, busy) is tried again
 READING = "_reading…_"   # a conversation while it's fetched off the loop (WheelhouseApp.conversation)
 READING_DIALOG = "reading…"   # a dialog's place while what it shows is read (Reading, #391)
-CLOSABLE = {"question": "answered", "decision": "seen", "command": "open"}   # what Delete closes, and what Ctrl+R reopening makes it
-
-
-def closable(item) -> bool:
-    """What Delete acts on: a question, decision, doc or PR whatever its status (a PR only off
-    the inbox, never on GitHub), a task or subagent once it has settled (store.SETTLED),
-    dismissed or not."""
-    return item["kind"] in CLOSABLE or item["kind"] in ("doc", "pr") or (
-        item["kind"] in DISMISSABLE and item["status"] in SETTLED[item["kind"]])
 
 
 def completed(item, busy=frozenset()) -> bool:
@@ -7064,6 +7055,9 @@ class WheelhouseApp(App):
         found, processing, queued, awaiting = self.client.inbox(self.filter_sid)
         busy = queued | awaiting
         found = self.listable(found, busy)   # a Delete's rows gone already (#234); autocleanse's hidden (#235)
+        # why the coordinator flagged each row it did (#413), from the rows as read, for Detail: a
+        # flag's change touches its row, so a paint skipped as unchanged leaves these right
+        self.flag_whys = {(it["session_id"], it["ref"]): why for it in found if (why := ordering.field(it, "flag_why"))}
         compacting, dead = self.compacting(), self.lifeless_sids()
         every = self.client.all_items() if self.item_sort == ordering.ITEMS_DEFAULT else None
         # all it reads (#268): the same as at the last paint, and nothing moving, shows the same
@@ -7164,7 +7158,10 @@ class WheelhouseApp(App):
         awaiting a reply, or its session dead (#268). Kept as the table holds them
         (plain), so fill finds an unchanged row's cells the very ones it shows."""
         key = (it["session_id"], it["ref"])
-        on = (row_values(it), nested, names.get(key[0], ""), key in queued, key in processing, key in awaiting, dead)
+        # another session's, in the coordinator's inbox (#413): flagged, its title prefixed with its session's name
+        other = bool(self.filter_sid) and key[0] != self.filter_sid
+        on = (row_values(it), nested, names.get(key[0], ""), key in queued, key in processing, key in awaiting, dead,
+              other)
         if (kept := self.cells_kept.get(key)) is not None and kept[0] == on:
             return kept[1]
         # an unfinished item of any kind with an answer waiting to be sent shows as queued, and one
@@ -7189,6 +7186,8 @@ class WheelhouseApp(App):
                 and key not in awaiting:   # a doc's replies the person hasn't seen (store._said)
             shown = Text(f"{fresh} new", style=DECISION)
         pin = Text(PIN) if pinned(it) else Text(UNPINNED, style="dim")
+        if other:
+            title = Text.assemble((f"{names.get(key[0], '') or key[0][:8]}: ", "bold"), title)
         if nested is None:
             cells = (pin, name, ref_text(it, dim=where != "active"), shown, title)
         elif nested == CHILD:   # under its parent, as a subagent is under its session's name
@@ -7201,6 +7200,8 @@ class WheelhouseApp(App):
         cells = tuple(plain(c) for c in cells)
         self.cells_kept[key] = (on, cells)
         return cells
+
+    flag_whys: dict = {}   # (session, ref): why the coordinator flagged it, as paint_items last read (#413)
 
     SELECTION_STATE = (4, 5, 15, 16)   # items_state's selected, pin, cursor_key and items_cursor
 
@@ -7998,6 +7999,10 @@ class WheelhouseApp(App):
                 and (table := getattr(self, "items_table", None)) is not None \
                 and f"{self.selected[0]}|{self.selected[1]}" not in table.rows:
             blocks[0] = ("head", blocks[0][1] + " · *Hidden from the inbox*")   # picked by search, or a module (#273)
+        if not shown and not self.viewing and self.selected and self.selected[1] \
+                and (why := self.flag_whys.get(self.selected)):   # the coordinator's reason (#413), read with the rows
+            at = 1 if blocks and blocks[0][0] == "head" else 0
+            blocks = [*blocks[:at], ("note", f"_Flagged by the coordinator: {why}_"), *blocks[at:]]
         if editor is not None:
             blocks = editor.shown_in(blocks, self.detail.doc_path, gone, self.detail.doc_mtime)
         # a compaction's art over the conversation, not in it (#287, #324)
@@ -10464,9 +10469,13 @@ class WheelhouseApp(App):
     def bar_session(self, screen) -> str | None:
         """The session in context on a screen, which its keys, buttons, hint and activity line
         all act on or describe: the thread's, else the followed session, highlighted in the
-        session list (D20), or with none selected the selected item's (focus_sid)."""
+        session list (D20), or with none selected the selected item's (focus_sid). In the
+        coordinator's inbox, a flagged item's selected: its own session's, as if followed (#413)."""
         if boxed(screen):
             return screen.sid
+        if self.filter_sid and self.selected and self.selected[1] and self.selected[0] != self.filter_sid \
+                and any(s["id"] == self.selected[0] for s in self.sessions):   # and still there, as focus_sid asks
+            return self.selected[0]
         return self.focus_sid()
 
     def bar_item(self, screen) -> tuple[str, str] | None:

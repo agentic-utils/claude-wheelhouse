@@ -8,7 +8,7 @@ v0 is for playing with for a few days. Anything that proves unneeded gets droppe
 
 - **Session list.** The coordinator is always the top row, in bold, above the ordering rules (parked included). There is at most one.
 - **Making one.** The New session dialog gets a "Coordinator" tick box. It is SDK-hosted and starts in the home directory, not a repo.
-- **Its inbox.** Selecting the coordinator filters the inbox to its own items plus the items it has flagged from other sessions. A flagged row is the real item, prefixed with its session's name, and shows the coordinator's one-line reason in Detail. Answering it, deleting it or opening it acts on the owning session's item, exactly as if Doug had clicked into that session.
+- **Its inbox.** Selecting the coordinator filters the inbox to its own items plus the items it has flagged from other sessions. A flagged row is the real item, prefixed with its session's name, and shows the coordinator's one-line reason in Detail. Answering it, deleting it or opening it acts on the owning session's item, exactly as if Doug had clicked into that session. Send and the send bar act on that session too. A flagged item leaves the inbox once it is closed, dismissed or deleted.
 - **Focus.** Doug tells the coordinator his focus in chat ("today it's the Magento staging work and anything blocking a merge"). The coordinator flags and unflags to match. There is no focus UI in v0.
 - **Clicking through.** Every other session still works as today.
 
@@ -33,12 +33,12 @@ Keeping the inbox lean is one of the coordinator's main jobs. Sessions post many
 
 - The coordinator watches every live session's items and judges which matter to Doug's focus.
 - From time to time, and whenever Doug asks, it posts a tidy-up question in its own inbox. The question summarises what it would clear, grouped by sort, for example "41 decisions you haven't opened, mostly #385 perf choices; 12 docs you've read; 6 tasks marked done". Each group is a bullet, and Doug can approve some groups and keep others.
-- Once Doug answers, the coordinator calls `tidy(session, refs, approval)`. `tidy` does exactly what Doug's Delete key does on each item: settled items are dismissed, questions and decisions are closed, and pinned items are skipped. `approval` must be the ref of the coordinator's own question, and that question must be answered, or `tidy` refuses. So no clean-up happens without Doug saying yes.
-- It never tidies an open question that is still waiting for Doug's answer, even when the approval covers it. It names such questions in the summary instead.
+- Once Doug answers, the coordinator calls `tidy(items, approval)`, `items` mapping each session to the refs Doug approved. A no means no tidy. `tidy` does exactly what Doug's Delete key does on each item: settled items are dismissed, questions and decisions are closed, and pinned items are skipped. `approval` must be the ref of the coordinator's own question, answered by a message of Doug's own, or `tidy` refuses. `tidy` then closes that question, so each approval is used once. So no clean-up happens without Doug saying yes.
+- It never tidies an open question that is still waiting for Doug's answer, even when the approval covers it, nor an item with one among its children, nor a task or subagent Delete would refuse because it hasn't settled. It names such questions in the summary instead.
 
 ## Waking it up
 
-The coordinator would cost a fortune if every item write in every session gave it a turn. Instead the daemon sends it a digest turn: `[wheelhouse] Activity since 11:20Z:` followed by one line per new or changed item in other sessions. A digest goes at most every 5 minutes, and only when something changed. `WHEELHOUSE_COORDINATOR_EVERY` overrides the 5 minutes. Doug's own messages to it wake it at once, as for any session.
+The coordinator would cost a fortune if every item write in every session gave it a turn. Instead the daemon sends it a digest turn: `[wheelhouse] Activity since 11:20Z:` followed by one line per new or changed item in other sessions. A digest goes at most every 5 minutes, and only when something changed. `WHEELHOUSE_COORDINATOR_EVERY` (or `COORDINATOR_EVERY=` in `.env`) overrides the 5 minutes, and 0 turns digests off. A digest leaves out items closed, dismissed or deleted, so a tidy or a Delete costs no digest. It lists at most 40 items, then says how many more. None goes while the coordinator is parked, dead or mid-operation (a compaction included): what changed waits for the next. The window starts when the daemon first sees the coordinator, so a restart tells nothing from before it. Doug's own messages to it wake it at once, as for any session.
 
 ## Never owning PRs
 
@@ -47,7 +47,7 @@ The coordinator would cost a fortune if every item write in every session gave i
 
 ## Build
 
-Tracked in #413, in two stacked PRs:
+GitHub issue first, then two stacked PRs:
 
 1. **The coordinator itself.** A `role` column on sessions, the tick box, top-row bold sort, the read and send tools, PR exclusion, and the protocol text with a protocol version bump.
 2. **Its inbox, tidying and digests.** A `flags` table (coordinator sid, session, ref, why, created), the inbox filter and row prefix, Detail's reason line, the `tidy` tool with its approval check, and the digest timer in the daemon.

@@ -140,7 +140,9 @@ DECISION_FIELDS = (("why", "Why"),)
 # 33: the coordinator session (#413, sessions.role): its own MCP tools, a message it sends a session
 # labelled `from coordinator for <person>` (messages.kind), which carries the person's authority, and
 # the protocol rule saying so. An older monitor or host labels it as the person's own.
-PROTOCOL_VERSION = 33
+# 34: the coordinator's inbox, tidy-ups and digests (#413): its flag, unflag and tidy tools, the
+# daemon's activity digest turns, and the protocol text naming them. An older coordinator has none.
+PROTOCOL_VERSION = 34
 # the least time between two compactions a session asks for itself (request_compact), so a
 # confused one can't loop: seconds since its last accepted request
 MODEL_COMPACT_GAP = 30 * 60
@@ -391,6 +393,16 @@ CREATE TABLE IF NOT EXISTS host_crashes (
     relaunched INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS host_crashes_session ON host_crashes (session_id, at);
+-- the items the coordinator (#413) has flagged for the person, from other sessions: its inbox
+-- shows them beside its own (Store.flagged), with why it flagged each. Gone with either session
+CREATE TABLE IF NOT EXISTS flags (
+    session_id     TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    ref            TEXT NOT NULL,
+    coordinator_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    why            TEXT NOT NULL,
+    created_at     TEXT NOT NULL,
+    PRIMARY KEY (session_id, ref, coordinator_id)
+);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -2311,7 +2323,9 @@ class Store:
         return [r["body"] for r in self._all("SELECT DISTINCT body FROM items WHERE kind = 'doc'", ())]
 
     def items(self, sid: str | None = None, include_closed: bool = True) -> list[sqlite3.Row]:
-        sql = """SELECT i.*, s.name AS session_name FROM items i JOIN sessions s ON s.id = i.session_id
+        # flag_why: why the coordinator flagged it (#413), as the daemon's inbox rows carry it
+        sql = """SELECT i.*, s.name AS session_name, (SELECT f.why FROM flags f WHERE f.session_id = i.session_id
+                 AND f.ref = i.ref LIMIT 1) AS flag_why FROM items i JOIN sessions s ON s.id = i.session_id
                  WHERE (? IS NULL AND s.parked = 0) OR i.session_id = ?"""
         rows = self._all(sql, (sid, sid))
         if not include_closed:
@@ -2323,6 +2337,53 @@ class Store:
         """Every item, parked sessions' too: what the person's order is laid over (ordering.py)."""
         return self._all("SELECT i.*, s.name AS session_name, s.parked AS session_parked FROM items i "
                          "JOIN sessions s ON s.id = i.session_id")
+
+    def flag(self, coordinator: str, sid: str, ref: str, why: str) -> None:
+        """The coordinator flags another session's item for the person (#413), or says again why.
+        The item's row is touched (its stamp moved, not updated_at), so the daemon's inbox sends
+        it again with its flag (daemon.INBOX_ROWS)."""
+        with self.tx() as db:
+            self._require(db, sid)
+            if db.execute("SELECT 1 FROM items WHERE session_id = ? AND ref = ?", (sid, ref)).fetchone() is None:
+                raise KeyError(f"no item {ref} in that session")
+            db.execute("INSERT INTO flags (session_id, ref, coordinator_id, why, created_at) VALUES (?, ?, ?, ?, ?) "
+                       "ON CONFLICT DO UPDATE SET why = excluded.why", (sid, ref, coordinator, why, now()))
+            touch(db, sid, ref)
+
+    def unflag(self, coordinator: str, sid: str, ref: str) -> bool:
+        """The coordinator's flag on an item taken off: whether there was one."""
+        with self.tx() as db:
+            gone = db.execute("DELETE FROM flags WHERE session_id = ? AND ref = ? AND coordinator_id = ?",
+                              (sid, ref, coordinator)).rowcount
+            if gone:
+                touch(db, sid, ref)
+            return bool(gone)
+
+    def flagged(self, coordinator: str) -> list[sqlite3.Row]:
+        """The items the coordinator has flagged, each with its session's name and why it was
+        flagged (flag_why), but those closed, dismissed or deleted (standing finished): what its
+        inbox shows beside its own items."""
+        rows = self._all("SELECT i.*, s.name AS session_name, f.why AS flag_why FROM flags f "
+                         "JOIN items i ON i.session_id = f.session_id AND i.ref = f.ref "
+                         "JOIN sessions s ON s.id = i.session_id WHERE f.coordinator_id = ?", (coordinator,))
+        return [r for r in rows if standing(r) != "finished"]
+
+    def changed_between(self, since: str, until: str, but: str) -> list[sqlite3.Row]:
+        """The items of every session but one (the coordinator's) created or changed at or after
+        since and before until, oldest change first, with their session's name: the coordinator's
+        digest (#413, Hub.digest_coordinator). Never one the wheelhouse posted itself, nor one
+        finished (closed, dismissed or deleted, by its session, the person's Delete or a tidy):
+        a tidy of 40 items costs no 40-line digest."""
+        rows = self._all("SELECT i.*, s.name AS session_name FROM items i JOIN sessions s ON s.id = i.session_id "
+                         "WHERE i.updated_at >= ? AND i.updated_at < ? AND i.session_id != ? "
+                         "ORDER BY i.updated_at, i.id", (since, until, but))
+        return [r for r in rows if not wheelhouse_item(r["answer"]) and standing(r) != "finished"]
+
+    def person_said(self, sid: str, ref: str) -> bool:
+        """Whether the person has said anything on an item, sent, in their own words: not a draft,
+        nor a notice, a run's output or the coordinator's relay. tidy's approval (#413) needs it."""
+        return self._one("SELECT 1 FROM messages WHERE session_id = ? AND item_ref = ? AND author = 'person' "
+                         "AND draft = 0 AND kind IS NULL LIMIT 1", (sid, ref)) is not None
 
     def set_item_order(self, group: str, keys: list[tuple]) -> None:
         """The person's order for a group of items, (session, ref) in order, or (session, ref,
@@ -2789,6 +2850,24 @@ def spared(item) -> bool:
     """Whether Delete on an item's parent leaves it in the list: one running, not deleted already
     (T125, reversing D102). Nothing runs out of sight."""
     return item["status"] == "running" and item["dismissed"] != DELETED
+
+
+# what Delete closes, and what Ctrl+R reopening makes it
+CLOSABLE = {"question": "answered", "decision": "seen", "command": "open"}
+
+
+def closable(item) -> bool:
+    """What Delete acts on, in the app and in the coordinator's tidy (#413): a question, decision,
+    doc or PR whatever its status (a PR only off the inbox, never on GitHub), a task or subagent
+    once it has settled (SETTLED), dismissed or not."""
+    return item["kind"] in CLOSABLE or item["kind"] in ("doc", "pr") or (
+        item["kind"] in DISMISSABLE and item["status"] in SETTLED[item["kind"]])
+
+def touch(db, sid: str, ref: str) -> None:
+    """An item's row written unchanged, inside a write: the items_marked_update trigger stamps it
+    (items.changed) and moves the items mark, so the daemon's inbox reads it again (#391), while
+    updated_at, which the inbox ranks by, stays."""
+    db.execute("UPDATE items SET ref = ref WHERE session_id = ? AND ref = ?", (sid, ref))
 
 
 def pinned(item) -> bool:

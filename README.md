@@ -577,6 +577,13 @@ session.
   session's items and conversation, and relays your word to them when you ask it to; a message it sends
   arrives as `[wheelhouse] from coordinator for <you>`, which the session treats as yours. It never edits
   a repo or owns a PR. There is at most one, and it always heads the session list, in bold, parked or not.
+  Tell it your focus in chat. Selecting it shows its own items and the items it has flagged for you from
+  other sessions, each titled with its session's name and with its reason in Detail; answering, opening
+  or deleting one there acts on that session's item, and Send (`Ctrl+S`) sends that session's queue.
+  A flagged item leaves once it is closed, dismissed or deleted. It also asks you, as a question of its
+  own, before it tidies other sessions' inboxes, and clears only what your answer approved, as `Delete`
+  would, never a pinned item or an open question. The wheelhouse wakes it with a digest of what changed
+  in the other sessions, at most every 5 minutes and only when something did (`COORDINATOR_EVERY`, below).
   The model is Sonnet 5.5, Opus 5.5, Haiku 5.5 or Fable 5.1 (Sonnet 5.5 unless changed), and the effort
   any level from low to max, starting at the model's default (high; xhigh for Haiku). Every launch of the
   session passes both, Relaunch included; to change them while it runs, use `/model` and
@@ -662,7 +669,8 @@ how to work.
   `/wheelhouse park` and `/wheelhouse end`.
 - [The `wheelhouse` MCP server](claude_wheelhouse/mcp_server.py): the tools the session
   posts and reads through. Each tool's description is its docstring. The coordinator alone also
-  gets `list_sessions`, `list_all_items`, `read_item`, `read_conversation` and `send`, and its
+  gets `list_sessions`, `list_all_items`, `read_item`, `read_conversation`, `send`, `flag`, `unflag`
+  and `tidy`, and its
   protocol has [`protocol_coordinator.md`](claude_wheelhouse/protocol_coordinator.md) appended.
 - [The monitor](claude_wheelhouse/monitor.py) ([plugin entry](claude_wheelhouse/plugin/monitors/monitors.json))
   delivers your answers, the Park and Stop & Forget requests, the note an adopted session gets
@@ -1079,6 +1087,7 @@ a key spelt any other way isn't read.
 | `SESSION_DIR` | `WHEELHOUSE_SESSION_DIR` | none | the parent of the wheelhouse's clone |
 | `GITLAB_CA_CERT` | `WHEELHOUSE_GITLAB_CA_CERT` | none | `glab`'s own CA settings |
 | `NICE` | `WHEELHOUSE_NICE` | none | 10 (0 runs sessions at the app's priority) |
+| `COORDINATOR_EVERY` | `WHEELHOUSE_COORDINATOR_EVERY` | none | 5 minutes between the coordinator's digests at least (0 turns them off) |
 
 `NICE` is the nice level, 0 to 19, that launched sessions run at. Each session's Claude
 Code (in a tab or an SDK host) runs below the app, so the app stays quick to answer your keys

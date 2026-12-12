@@ -15,8 +15,9 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from . import authcheck, docroots, fingerprint, hub, liveness, monitor, steps, transcript, watchdog
-from .store import (FROM_COORDINATOR, GONE_TEXT, SessionGone, Store, is_coordinator, mcp_named, mcp_servers,
-                    redacted, runner, standing, wheelhouse_item)
+from .store import (FROM_COORDINATOR, GONE_TEXT, SessionGone, Store, closable, family, is_coordinator, mcp_named,
+                    mcp_servers,
+                    pinned, redacted, runner, standing, wheelhouse_item)
 
 HEARTBEAT_SECONDS = 30
 STOP_AFTER = 1   # seconds after park_session or end_session replies before its Claude Code is stopped
@@ -488,8 +489,7 @@ def list_all_items(since: str | None = None) -> str:
     if not rows:
         return "no open items" + (f" changed since {since}" if since else "")
     names = {s["id"]: hub.display_name(s) for s in others()}
-    lines = [f"{names.get(r['session_id'], r['session_id'][:8])} {r['ref']} {r['kind']} [{r['status']}] {r['title']}"
-             for r in rows[:MAX_ITEMS]]
+    lines = [hub.item_line(names.get(r["session_id"], r["session_id"][:8]), r) for r in rows[:MAX_ITEMS]]
     if len(rows) > MAX_ITEMS:
         lines.append(f"... and {len(rows) - MAX_ITEMS} older: pass since to see fewer")
     return "\n".join(lines)
@@ -557,6 +557,131 @@ def send(session: str, text: str, ref: str = "") -> str:
         return f"queued for {where}: it goes when the person sends that session's queue" + (
             f" ({state_of(s)}: sending wakes it)" if resting else "")
     return f"sent to {where}" + (f", which is {state_of(s)}: it reads it once it runs again" if resting else "")
+
+
+def other_item(session: str, ref: str):
+    """Another session's item, by its session's name or id and its ref: (session row, ref, item)."""
+    s = named(session)
+    ref = _store.resolve_ref(s["id"], ref)
+    item = _store.item(s["id"], ref)
+    if item is None or wheelhouse_item(item["answer"]):
+        raise ValueError(f"no item {ref} in {hub.display_name(s)}")
+    return s, ref, item
+
+
+@coordinator_tool
+def flag(session: str, ref: str, why: str) -> str:
+    """Coordinator only. Put another session's item in your inbox, for the person to see: it
+    shows there under its session's name, with why as its one-line reason. Answering, opening
+    or deleting it there acts on that session's item. Flag again to change why. It leaves your
+    inbox once the item is closed, dismissed or deleted. session: its name or id."""
+    if not why.strip():
+        raise ValueError("why must say, in one line, why the person needs to see it")
+    s, ref, _ = other_item(session, ref)
+    _store.flag(_sid, s["id"], ref, " ".join(why.split()))
+    return f"flagged {hub.display_name(s)} {ref}"
+
+
+@coordinator_tool
+def unflag(session: str, ref: str) -> str:
+    """Coordinator only. Take a flagged item out of your inbox. The item itself is left as it
+    is. session: its name or id."""
+    s = named(session)
+    ref = _store.resolve_ref(s["id"], ref)
+    if not _store.unflag(_sid, s["id"], ref):
+        raise ValueError(f"{hub.display_name(s)} {ref} isn't flagged")
+    return f"unflagged {hub.display_name(s)} {ref}"
+
+
+def open_question(item) -> bool:
+    """A question still waiting on the person's answer, which tidy never touches."""
+    return item["kind"] == "question" and item["status"] == "open"
+
+
+def approved_by(approval: str) -> str:
+    """tidy's check: approval names one of this session's own questions, answered by the person
+    (a message of theirs on it, not the coordinator's own word) and not yet used by a tidy. Its
+    ref, or ValueError saying what's wrong."""
+    how = "post a tidy-up question of your own, and call tidy once the person has answered it"
+    if not approval.strip():
+        raise ValueError(f"approval must be the ref of your tidy-up question: {how}")
+    ref = _store.resolve_ref(_sid, approval.strip().lstrip("#"))
+    item = _store.item(_sid, ref)
+    if item is None or item["kind"] != "question" or wheelhouse_item(item["answer"]):
+        raise ValueError(f"approval {ref} isn't one of your own questions: {how}")
+    if item["status"] == "closed":
+        raise ValueError(f"approval {ref} is closed: a tidy has used it, or it was never answered. {how}")
+    if item["status"] != "answered":
+        raise ValueError(f"approval {ref} is {item['status']}, not answered: wait for the person's answer")
+    if not _store.person_said(_sid, ref):
+        raise ValueError(f"approval {ref} has no answer from the person: wait for theirs")
+    return ref
+
+
+def tidy_skip(item, kin: list) -> str | None:
+    """Why tidy leaves an item alone, None if it clears it: what Delete refuses (store.closable),
+    what it would ask the person first (pinned, an open question, one under it), or nothing to do."""
+    if item is None or wheelhouse_item(item["answer"]):
+        return "no such item"
+    if not closable(item):
+        return f"a {item['status']} {item['kind']}: its status is its session's to set"
+    if pinned(item):
+        return "pinned"
+    if open_question(item):
+        return "an open question, waiting on the person"
+    if any(map(open_question, kin)):
+        return "an open question under it, waiting on the person"
+    return "finished already" if standing(item) == "finished" else None
+
+
+def tidy_one(s, refs: list[str]) -> tuple[str, int]:
+    """tidy for one session: what it cleared and what it skipped, and why, and how many it cleared."""
+    sid, done, skipped = s["id"], [], []
+    rows = _store.items(sid)
+    for given in dict.fromkeys(r.strip().lstrip("#") for r in refs if r.strip()):
+        try:
+            ref = _store.resolve_ref(sid, given)
+        except ValueError as e:
+            skipped.append(f"{given} ({e})")
+            continue
+        item = _store.item(sid, ref)
+        kin = [] if item is None else family(rows, ref)
+        why = tidy_skip(item, kin)
+        if why is None:
+            try:
+                if kin:
+                    hub.delete_family(_store, sid, ref)
+                else:
+                    hub.close_item(_store, sid, ref, True)
+                done.append(ref)
+                continue
+            except (KeyError, ValueError) as e:
+                why = e.args[0] if e.args else str(e)
+        skipped.append(f"{ref} ({why})")
+    name = hub.display_name(s)
+    return "; ".join(part for part in (f"tidied {len(done)} in {name}: {', '.join(done)}" if done
+                                       else f"tidied nothing in {name}",
+                                       f"skipped {', '.join(skipped)}" if skipped else "") if part), len(done)
+
+
+@coordinator_tool
+def tidy(items: dict[str, list[str]], approval: str) -> str:
+    """Coordinator only. Clear items from other sessions' inboxes, exactly as the person's Delete
+    key does: a settled task or subagent, a doc or PR dismissed, a question or decision closed,
+    an item's children with it. items: each session's name or id, with the refs of its items to
+    clear, only those in the groups the person approved. approval: the ref of your own tidy-up
+    question, which the person must have answered. It is used once: once tidy has cleared
+    anything it closes it, so the next tidy needs a fresh yes. Never touched, and listed as skipped: a pinned item, a question still
+    open, one with an open question under it, and a task or subagent not yet settled."""
+    ref = approved_by(approval)
+    if not items:
+        raise ValueError("items must name a session and its refs to clear")
+    targets = [(named(session), refs) for session, refs in items.items()]   # every name checked before any clears
+    said, cleared = zip(*[tidy_one(s, refs) for s, refs in targets])
+    if not sum(cleared):   # a no-op spends no yes
+        return "\n".join(said) + f"\n{ref} kept: nothing was cleared"
+    _store.update_item(_sid, ref, status="closed")
+    return "\n".join(said) + f"\n{ref} closed: a next tidy needs a fresh yes"
 
 
 def _heartbeat() -> None:
