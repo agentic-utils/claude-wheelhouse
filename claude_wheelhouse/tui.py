@@ -7159,8 +7159,7 @@ class WheelhouseApp(App):
         (plain), so fill finds an unchanged row's cells the very ones it shows."""
         key = (it["session_id"], it["ref"])
         # another session's, in the coordinator's inbox (#413): flagged, its title prefixed with its session's name
-        following = getattr(self, "filter_sid", None)   # a test's bare app may have none
-        other = bool(following) and key[0] != following
+        other = bool(self.filter_sid) and key[0] != self.filter_sid
         on = (row_values(it), nested, names.get(key[0], ""), key in queued, key in processing, key in awaiting, dead,
               other)
         if (kept := self.cells_kept.get(key)) is not None and kept[0] == on:

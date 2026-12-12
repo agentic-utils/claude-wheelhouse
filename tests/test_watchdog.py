@@ -172,7 +172,7 @@ def test_an_old_declaration_is_not_named_again(sub):
 
 def cells(item):
     """The inbox row's status cell for an item, as the app draws it."""
-    app = SimpleNamespace(cells_kept={})
+    app = SimpleNamespace(cells_kept={}, filter_sid=None)
     return WheelhouseApp.item_cells(app, item, None, {}, set(), set(), set(), frozenset(), False)[3]
 
 
