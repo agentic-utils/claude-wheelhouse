@@ -1087,6 +1087,7 @@ a key spelt any other way isn't read.
 | `SESSION_DIR` | `WHEELHOUSE_SESSION_DIR` | none | the parent of the wheelhouse's clone |
 | `GITLAB_CA_CERT` | `WHEELHOUSE_GITLAB_CA_CERT` | none | `glab`'s own CA settings |
 | `NICE` | `WHEELHOUSE_NICE` | none | 10 (0 runs sessions at the app's priority) |
+| `MAX_CORES` | `WHEELHOUSE_MAX_CORES` | none | unset: no cap |
 | `COORDINATOR_EVERY` | `WHEELHOUSE_COORDINATOR_EVERY` | none | 5 minutes between the coordinator's digests at least (0 turns them off) |
 
 `NICE` is the nice level, 0 to 19, that launched sessions run at. Each session's Claude
@@ -1095,6 +1096,14 @@ when the machine is busy. The app and the daemon are never lowered, as the app w
 daemon.
 A tab starts with a fresh environment, so the app passes the level on to it; set `NICE`
 before you start the app, or in a `.env`.
+
+`MAX_CORES` caps how many CPUs the wheelhouse may use, so other work on the machine keeps the
+rest. It covers the app, the daemon and every session they launch, with everything those
+start: builds, tests and subagents. They are pinned to the highest-numbered CPUs of those the
+app may use (Linux CPU affinity; macOS has none, so there it is said once and ignored). Give a
+whole number from 1: anything else is said once and means no cap, as does a number at or
+above the CPUs available. Like `NICE`, the app passes it on to each tab. Restart the app and
+the daemon after you change it.
 
 `SESSION_DIR` is the directory the New session dialog (`Alt+N`) starts in. `~` is allowed, and a
 relative path is taken from your home directory (`SESSION_DIR=projects` is `~/projects`).
@@ -1109,7 +1118,7 @@ session is busy, the animation rests, and starts again when you come back or a s
 gets busy. It also gives way to you: it rests for a second after any key, click or pointer
 move, and while the app or the machine is too busy to keep its frames on time (one more than
 20 ms late) it draws one frame a second until they have kept time for two seconds. The daemon reads only the settings it uses: `PORT`, `USAGE_MODE`,
-`KEEPALIVE_HOURS`, `GITLAB_CA_CERT` and `NICE` (for the sessions it launches).
+`KEEPALIVE_HOURS`, `GITLAB_CA_CERT`, `NICE` (for the sessions it launches) and `MAX_CORES`.
 
 A GitLab merge request on any host counts as a PR: its URL's shape,
 `https://<host>/<group>/<project>/-/merge_requests/<n>`, says it is GitLab's, so there are no hosts

@@ -78,7 +78,7 @@ def isolated_db(tmp_path, monkeypatch):
     monkeypatch.delenv("WHEELHOUSE_TOKEN", raising=False)
     monkeypatch.delenv("WHEELHOUSE_PORT", raising=False)   # a test that wants one sets it (features.port)
     for setting in ("ENABLE_SDK", "USAGE_MODE", "KEEPALIVE_HOURS", "ANIMATION_FPS", "AUTOCLEANSE_MINUTES",
-                    "GITLAB_CA_CERT", "NICE"):   # features.given's
+                    "GITLAB_CA_CERT", "NICE", "MAX_CORES"):   # features.given's
         monkeypatch.delenv(f"WHEELHOUSE_{setting}", raising=False)
     return path
 
@@ -94,6 +94,16 @@ def reniced(monkeypatch):
     monkeypatch.setattr(os, "nice", lambda step: (step and steps.append(step)) or sum(steps))
     monkeypatch.setattr(features, "_nice", None)
     return steps
+
+
+@pytest.fixture(autouse=True)
+def pinned(monkeypatch):
+    """os.sched_setaffinity faked, so no test pins the run itself to a few CPUs
+    (features.cap_cores): each (thread, CPUs) asked for is kept here."""
+    calls = []
+    monkeypatch.setattr(os, "sched_setaffinity", lambda tid, cpus: calls.append((tid, set(cpus))), raising=False)
+    monkeypatch.setattr(features, "_max_cores", None)
+    return calls
 
 
 @pytest.fixture(autouse=True)

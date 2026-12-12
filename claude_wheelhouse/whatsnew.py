@@ -444,6 +444,9 @@ FEATURES: tuple[Feature, ...] = (
                  "session's name with its reason in Detail, to answer or delete in place. It tidies other "
                  "sessions' inboxes only once you answer its question approving it, and a digest of what changed "
                  "wakes it at most every 5 minutes (COORDINATOR_EVERY)."),
+    Feature("max-cores", UNRELEASED, ADVANCED,
+            note="MAX_CORES caps the CPUs the app, the daemon and every session they launch may use, with "
+                 "all they start, so other work on the machine keeps the rest (Linux)."),
 
 )
 

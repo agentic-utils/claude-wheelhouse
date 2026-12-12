@@ -83,7 +83,11 @@ the designs. Read the matching `.plan/` doc before changing a feature it covers.
   start, and in `launch.run` before it execs Claude Code; never in the daemon, which the app
   waits on; a tab
   gets it on run's line as `--nice`, as wt.exe starts it with a fresh environment; conftest's
-  `reniced` fakes `os.nice`), and the least time between the coordinator's digests,
+  `reniced` fakes `os.nice`), the CPUs every wheelhouse process may use, `max_cores()`
+  (`MAX_CORES`; unset by default, no cap; `cap_cores()` pins every thread to the
+  highest-numbered N allowed CPUs in the app's and the daemon's start, each host's and
+  `launch.run`'s, next to `lower_priority()`; a tab gets it as `--max-cores`; conftest's
+  `pinned` fakes `os.sched_setaffinity`), and the least time between the coordinator's digests,
   `coordinator_every()` (`COORDINATOR_EVERY`; 5 minutes by default, 0 for off). The README's Settings table lists them.
 - `launch.py`: Windows Terminal tabs (`wt.exe` through `cmd.exe`, in the user's own
   window, `window_name`), the `claude` command line, and the protocol text injected into

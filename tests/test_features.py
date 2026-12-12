@@ -599,3 +599,81 @@ def test_hosts_run_below_the_app_and_the_daemon_does_not(monkeypatch, reniced, a
     monkeypatch.setattr(target, lambda *a: None)
     cli.main()
     assert reniced == steps, desc
+
+
+@pytest.mark.parametrize("flag, env, dotenv, cores, warns, desc", [
+    (None, None, None, None, False, "nothing given: no cap"),
+    (None, None, "MAX_CORES=", None, False, "empty in a .env: no cap"),
+    (None, "4", None, 4, False, "WHEELHOUSE_MAX_CORES"),
+    (None, None, "MAX_CORES=3", 3, False, "MAX_CORES= in a .env"),
+    (None, "4", "MAX_CORES=3", 4, False, "the environment before the .env"),
+    ("2", "4", None, 2, False, "run's --max-cores wins: the launcher's cap"),
+    (None, "1", None, 1, False, "one core"),
+    (None, "0", None, None, True, "0: said once, and no cap"),
+    (None, "-2", None, None, True, "negative: said once, and no cap"),
+    (None, "abc", None, None, True, "not a number: said once, and no cap"),
+    (None, "2.5", None, None, True, "a fraction: said once, and no cap"),
+])
+def test_max_cores(tmp_path, monkeypatch, capsys, flag, env, dotenv, cores, warns, desc):
+    path = tmp_path / "cwd.env"
+    monkeypatch.setattr(features, "env_files", lambda: [path])
+    if dotenv:
+        path.write_text(dotenv + "\n")
+    if env:
+        monkeypatch.setenv("WHEELHOUSE_MAX_CORES", env)
+    if flag:
+        features.set_max_cores(flag)
+    assert [features.max_cores(), features.max_cores()] == [cores, cores], desc
+    err = capsys.readouterr().err
+    assert err.count("not a whole number of cores") == (1 if warns else 0), f"{desc}: said once at most: {err!r}"
+
+
+@pytest.mark.parametrize("cap, allowed, threads, calls, desc", [
+    (None, range(8), [100], [], "no cap: left"),
+    ("2", range(8), [100], [(100, {6, 7})], "the highest-numbered two"),
+    ("2", [0, 1, 4, 5, 9], [100], [(100, {5, 9})], "of those it may use now, not of all"),
+    ("3", range(8), [100, 101, 102], [(t, {5, 6, 7}) for t in (100, 101, 102)], "every thread pinned"),
+    ("8", range(8), [100], [], "as many as it may use: left"),
+    ("16", range(8), [100], [], "more than it may use: left"),
+])
+def test_cap_cores(monkeypatch, pinned, cap, allowed, threads, calls, desc):
+    if cap:
+        monkeypatch.setenv("WHEELHOUSE_MAX_CORES", cap)
+    monkeypatch.setattr(features.os, "sched_getaffinity", lambda pid: set(allowed), raising=False)
+    monkeypatch.setattr(features, "_threads", lambda: threads)
+    features.cap_cores()
+    assert pinned == calls, desc
+
+
+def test_cap_cores_skips_a_thread_that_ended(monkeypatch):
+    seen = []
+    def pin(tid, cpus):
+        if tid == 101:
+            raise ProcessLookupError
+        seen.append(tid)
+    monkeypatch.setenv("WHEELHOUSE_MAX_CORES", "2")
+    monkeypatch.setattr(features.os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
+    monkeypatch.setattr(features.os, "sched_setaffinity", pin, raising=False)
+    monkeypatch.setattr(features, "_threads", lambda: [100, 101, 102])
+    features.cap_cores()
+    assert seen == [100, 102]
+
+
+def test_threads_lists_this_process():
+    assert len(features._threads()) >= 1
+
+
+@pytest.mark.parametrize("argv, target, desc", [
+    (["daemon"], "claude_wheelhouse.daemon.main", "the daemon, with every host it starts"),
+    (["host", "abc"], "claude_wheelhouse.host.main", "an SDK host, with the Claude Code it starts"),
+    ([], "claude_wheelhouse.cli.run_app", "the app"),
+    (["tui"], "claude_wheelhouse.cli.run_app", "the app, by name"),
+])
+def test_the_app_daemon_and_hosts_are_capped(monkeypatch, pinned, argv, target, desc):
+    monkeypatch.setenv("WHEELHOUSE_MAX_CORES", "2")
+    monkeypatch.setattr(features.os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
+    monkeypatch.setattr(features, "_threads", lambda: [100])
+    monkeypatch.setattr(sys, "argv", ["claude-wheelhouse", *argv])
+    monkeypatch.setattr(target, lambda *a: None)
+    cli.main()
+    assert pinned == [(100, {6, 7})], desc
