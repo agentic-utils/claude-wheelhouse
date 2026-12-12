@@ -2249,7 +2249,7 @@ def test_send_or_queue_busy_after_the_look(store, sid, monkeypatch):
     ref = store.post_command(sid, "ls", "List")[0]
     store.db.execute("UPDATE sessions SET send_mode = 'immediate'")
 
-    def busy(*_):
+    def busy(*_, **__):
         raise Busy("demo", "send", "park")
     monkeypatch.setattr(store, "send", busy)
     assert hub_mod.send_or_queue(store, sid, ref, "out") == "queued"

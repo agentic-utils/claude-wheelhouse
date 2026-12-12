@@ -34,8 +34,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import features, liveness, models, plan_usage, steps, transcript, transcript_usage
-from .launch import PROTOCOL_SDK, after_compaction, opening_prompt, transcript_exists
-from .monitor import REQUEST_TEXT, request_text
+from .launch import after_compaction, opening_prompt, protocol_for, transcript_exists
+from .monitor import REQUEST_TEXT, request_text, sender
 from .store import (CLOSED, COMPACT_QUESTION, COMPACT_QUESTION_DONE, HOST_QUESTION, NOTES_WAIT, SessionGone, compacted_note, compacting_now, operating, requested_expired, Store, COMPACT_TIMEOUT, PARK_WITHIN, callback_url, db_path,
                     mcp_named, mcp_question, mcp_server, now, runner, wheelhouse_question)
 
@@ -225,7 +225,7 @@ def format_turn(msgs, person: str | None = None) -> str:
         if "kind" in m.keys() and m["kind"] == "notice":
             parts.append(f"[wheelhouse] {m['body']}")
         else:
-            parts.append(f"[wheelhouse] from {person} {where(m)}:\n{m['body']}")
+            parts.append(f"[wheelhouse] from {sender(m, person)} {where(m)}:\n{m['body']}")
     return "\n\n".join(parts)
 
 
@@ -499,7 +499,7 @@ class Host:
             cli_path=shutil.which("claude"),   # the user's own Claude Code, not the SDK's bundled copy
             resume=self.sid if resume else None,
             session_id=None if resume else self.sid,
-            system_prompt={"type": "preset", "preset": "claude_code", "append": PROTOCOL_SDK},
+            system_prompt={"type": "preset", "preset": "claude_code", "append": protocol_for(session, "sdk")},
             setting_sources=["user", "project", "local"],
             mcp_servers=mcp,
             can_use_tool=self.can_use_tool,

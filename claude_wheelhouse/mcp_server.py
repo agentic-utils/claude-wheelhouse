@@ -5,15 +5,18 @@ session's Claude process was registered by `claude_wheelhouse run` before it exe
 """
 
 import functools
+import getpass
 import os
 import threading
 import time
+from datetime import datetime
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from . import authcheck, docroots, fingerprint, liveness, steps, watchdog
-from .store import GONE_TEXT, SessionGone, Store, mcp_named, mcp_servers, redacted, runner, wheelhouse_item
+from . import authcheck, docroots, fingerprint, hub, liveness, monitor, steps, transcript, watchdog
+from .store import (FROM_COORDINATOR, GONE_TEXT, SessionGone, Store, is_coordinator, mcp_named, mcp_servers,
+                    redacted, runner, standing, wheelhouse_item)
 
 HEARTBEAT_SECONDS = 30
 STOP_AFTER = 1   # seconds after park_session or end_session replies before its Claude Code is stopped
@@ -21,6 +24,7 @@ STOP_AFTER = 1   # seconds after park_session or end_session replies before its 
 server = MCPServer("wheelhouse", instructions="Wheelhouse: post and update tasks and questions; read "
                    "the person's answers. It tracks your subagents itself. See the wheelhouse protocol.")
 TOOLS = []   # registered tool functions, in order: `claude-wheelhouse protocol` lists them
+COORDINATOR_TOOLS = []   # the coordinator's own (#413): listed to no other session (main)
 _store: Store | None = None
 _sid = ""
 
@@ -286,6 +290,22 @@ def request_mcp_signin(server: str, why: str) -> str:
             "Carry on with what you can")
 
 
+def coordinated(m) -> bool:
+    """A message the coordinator sent for the person (#413)."""
+    return "kind" in m.keys() and m["kind"] == FROM_COORDINATOR
+
+
+def author(m) -> str:
+    """Who wrote a message in a thread: claude, person, or the coordinator for the person."""
+    return "coordinator for person" if coordinated(m) else m["author"]
+
+
+def by(m) -> str:
+    """Said after a pending message's ref when the coordinator sent it: the person's own say nothing.
+    Named as the monitor and the host name it (monitor.sender), so the labels match."""
+    return f" from {monitor.sender(m, getpass.getuser())}:" if coordinated(m) else ""
+
+
 @wheelhouse_tool
 def get_input(ref: str | None = None, message_id: int | None = None) -> str:
     """Without arguments: the person's undelivered messages (marked delivered).
@@ -299,7 +319,7 @@ def get_input(ref: str | None = None, message_id: int | None = None) -> str:
         return HOSTED_TEXT
     if message_id is not None:
         m = s.message(_sid, message_id)
-        return f"[{m['item_ref'] or 'general'}] {redacted(m['body'])}" if m else f"no message {message_id}"
+        return f"[{m['item_ref'] or 'general'}]{by(m)} {redacted(m['body'])}" if m else f"no message {message_id}"
     if ref:
         ref = s.resolve_ref(_sid, ref)
         item = s.item(_sid, ref)
@@ -318,11 +338,11 @@ def get_input(ref: str | None = None, message_id: int | None = None) -> str:
             via = ""
             if hosted and m["author"] == "person" and m["delivered_at"] is None:   # claimed: already passed on
                 via = " (passed to you)" if m["claimed_at"] else " (reaches you as a user turn)"
-            lines.append(f"{m['author']} @ {m['created_at']}{via}: {redacted(m['body'])}")
+            lines.append(f"{author(m)} @ {m['created_at']}{via}: {redacted(m['body'])}")
         return "\n".join(lines)
     msgs = s.take_pending(_sid)   # never a reply on an MCP question (Store.claim): settled instead
     s.settle_mcp_replies(_sid)
-    return "\n\n".join(f"[{m['item_ref'] or 'general'}] {m['body']}" for m in msgs) or "nothing new"
+    return "\n\n".join(f"[{m['item_ref'] or 'general'}]{by(m)} {m['body']}" for m in msgs) or "nothing new"
 
 
 @wheelhouse_tool
@@ -383,6 +403,162 @@ def end_session() -> str:
             else "forgotten; wheelhouse data deleted")
 
 
+NOT_COORDINATOR = "only the coordinator session has this tool"
+MAX_ITEMS = 200            # list_all_items' lines at most
+MAX_CONVERSATION = 40_000  # read_conversation's characters at most: the newest kept
+NOT_PERMISSIONS = "permission prompts are answered by the person in the wheelhouse, never relayed"
+
+
+def coordinator_tool(fn):
+    """Register a tool for the coordinator alone (#413, .plan/coordinator.md): refused for any
+    other session, and not listed to one (main removes it)."""
+    @functools.wraps(fn)
+    def checked(*args, **kwargs):
+        if not is_coordinator(_store.session(_sid)):
+            raise ValueError(NOT_COORDINATOR)
+        return fn(*args, **kwargs)
+    COORDINATOR_TOOLS.append(fn.__name__)
+    return wheelhouse_tool(checked)
+
+
+def others() -> list:
+    """Every session but this one (the coordinator), in the store's order."""
+    return [s for s in _store.sessions() if s["id"] != _sid]
+
+
+def named(session: str):
+    """Another session by its name, its id or the start of its id: ValueError naming the
+    candidates when none or several match."""
+    rows, key = others(), session.strip()
+    for match in (lambda s: s["id"] == key, lambda s: hub.display_name(s) == key,
+                  lambda s: hub.display_name(s).lower() == key.lower(), lambda s: key and s["id"].startswith(key)):
+        found = [s for s in rows if match(s)]
+        if len(found) == 1:
+            return found[0]
+        if found:
+            raise ValueError(f"{session!r} names several sessions: "
+                             + ", ".join(f"{hub.display_name(s)} ({s['id'][:8]})" for s in found))
+    raise ValueError(f"no other session named {session!r}: list_sessions gives their names")
+
+
+def state_of(s) -> str:
+    """A session's state as the coordinator reads it: running, idle, parked or dead."""
+    if s["parked"]:
+        return "parked"
+    if liveness.status(s) == "dead":
+        return "dead"
+    return "running" if hub.working(s) else "idle"
+
+
+@coordinator_tool
+def list_sessions() -> str:
+    """Coordinator only. Every other session, one per line: its name, id, state (running,
+    idle, parked or dead), working directory, open questions waiting on the person, running
+    tasks, and its synopsis."""
+    lines = [f"{hub.display_name(s)} ({s['id'][:8]}) [{state_of(s)}] {s['cwd']}; {s['open_questions']} open "
+             f"question(s), {s['running']} running; {s['synopsis'] or 'no synopsis'}" for s in others()]
+    return "\n".join(lines) or "no other sessions"
+
+
+def since_time(since: str | None) -> datetime | None:
+    if not since:
+        return None
+    try:
+        at = datetime.fromisoformat(since.strip().replace("Z", "+00:00"))
+    except ValueError as e:
+        raise ValueError(f"since must be an ISO time in UTC, such as 2026-12-12T11:20:00Z, not {since!r}") from e
+    if at.tzinfo is None:
+        raise ValueError(f"since must say its zone, such as 2026-12-12T11:20:00Z, not {since!r}")
+    return at
+
+
+@coordinator_tool
+def list_all_items(since: str | None = None) -> str:
+    """Coordinator only. What is in the person's inbox from every other session, newest change
+    first, one per line: its session's name, ref, kind, status and title. Never what they have
+    deleted, dismissed or finished with (a merged PR, an answered question, a read doc). since: an
+    ISO time in UTC (2026-12-12T11:20:00Z) to list only items changed after it. At most
+    MAX_ITEMS lines, saying how many more there are."""
+    after = since_time(since)
+    busy = _store.awaiting() | {(m["session_id"], m["item_ref"]) for m in _store.drafts()}
+    rows = sorted((r for r in _store.all_items() if r["session_id"] != _sid and not wheelhouse_item(r["answer"])
+                   and standing(r, busy) == "active"   # the inbox's own rule: never settled or finished
+                   and (after is None or datetime.fromisoformat(r["updated_at"]) > after)),
+                  key=lambda r: (r["updated_at"], r["id"]), reverse=True)
+    if not rows:
+        return "no open items" + (f" changed since {since}" if since else "")
+    names = {s["id"]: hub.display_name(s) for s in others()}
+    lines = [f"{names.get(r['session_id'], r['session_id'][:8])} {r['ref']} {r['kind']} [{r['status']}] {r['title']}"
+             for r in rows[:MAX_ITEMS]]
+    if len(rows) > MAX_ITEMS:
+        lines.append(f"... and {len(rows) - MAX_ITEMS} older: pass since to see fewer")
+    return "\n".join(lines)
+
+
+@coordinator_tool
+def read_item(session: str, ref: str) -> str:
+    """Coordinator only. One item of another session: its body and its thread. session: its
+    name or id."""
+    s = named(session)
+    ref = _store.resolve_ref(s["id"], ref)
+    item = _store.item(s["id"], ref)
+    if item is None or wheelhouse_item(item["answer"]):
+        return f"no item {ref} in {hub.display_name(s)}"
+    lines = [f"{hub.display_name(s)} {ref} {item['kind']} [{item['status']}] {item['title']}", item["body"], ""]
+    lines += [f"{author(m)} @ {m['created_at']}: {redacted(m['body'])}"
+              for m in _store.thread(s["id"], ref, in_flight=False)]
+    return "\n".join(lines)
+
+
+@coordinator_tool
+def read_conversation(session: str, turns: int = 10) -> str:
+    """Coordinator only. The last turns of another session's conversation, as text: each of
+    the person's messages and what followed it, tool calls as one line each. session: its
+    name or id; turns: 1 to 50."""
+    s = named(session)
+    if not 1 <= turns <= 50:
+        raise ValueError("turns must be 1 to 50")
+    path = transcript.locate(s["id"])
+    if path is None:
+        return f"{hub.display_name(s)} has no conversation yet"
+    entries = transcript.entries(transcript.tail_records(path), limit=None)
+    starts = [i for i, e in enumerate(entries) if e.who == "you"]
+    entries = entries[starts[-turns]:] if len(starts) >= turns else entries
+    text = "\n\n".join(f"{e.who} @ {e.at}: {e.text}" for e in entries)
+    if len(text) > MAX_CONVERSATION:   # the newest kept: an autonomous session's turns can run to megabytes
+        text = f"[cut to its last {MAX_CONVERSATION} characters: ask for fewer turns]\n\n" + text[-MAX_CONVERSATION:]
+    return text or f"{hub.display_name(s)} has said nothing yet"
+
+
+@coordinator_tool
+def send(session: str, text: str, ref: str = "") -> str:
+    """Coordinator only. Send another session a message for the person, on one of its items
+    (ref) or in general (no ref). It arrives as `[wheelhouse] from coordinator for <the
+    person>`, and carries their authority: send only what the person asked you to send. It
+    goes as the person's own words do: at once, or into the session's queue by its send
+    mode, held while it compacts, and waiting there while it is parked or not running.
+    session: its name or id."""
+    if not text.strip():
+        raise ValueError("text must say something")
+    s = named(session)
+    ref = _store.resolve_ref(s["id"], ref) if ref else None
+    item = _store.item(s["id"], ref) if ref else None
+    if ref and item is None:
+        raise ValueError(f"no item {ref} in {hub.display_name(s)}")
+    if item is not None and item["kind"] == "permission":
+        raise ValueError(NOT_PERMISSIONS)
+    try:
+        how = hub.send_or_queue(_store, s["id"], ref, text.strip(), kind=FROM_COORDINATOR)
+    except SessionGone as e:   # the target's, not this session's: GONE_TEXT would say this one had gone
+        raise ValueError(f"{hub.display_name(s)} has been forgotten meanwhile") from e
+    where = f"{hub.display_name(s)} on {ref}" if ref else hub.display_name(s)
+    resting = state_of(s) in ("parked", "dead")
+    if how == "queued":
+        return f"queued for {where}: it goes when the person sends that session's queue" + (
+            f" ({state_of(s)}: sending wakes it)" if resting else "")
+    return f"sent to {where}" + (f", which is {state_of(s)}: it reads it once it runs again" if resting else "")
+
+
 def _heartbeat() -> None:
     store = Store(_store.path)   # own connection: this runs on another thread
     while True:
@@ -399,5 +575,8 @@ def main() -> None:
     _store = Store()
     _store.heartbeat(_sid)
     _store.mark_mcp(_sid, os.getpid(), fingerprint.code())
+    if not is_coordinator(_store.session(_sid)):   # the role is fixed at creation: listed only to the coordinator
+        for name in COORDINATOR_TOOLS:
+            server.remove_tool(name)
     threading.Thread(target=_heartbeat, daemon=True).start()
     server.run("stdio")

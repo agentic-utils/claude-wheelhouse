@@ -572,6 +572,11 @@ session.
   model and effort) opens Claude in a Windows Terminal tab. The new session is selected in the session list
   as soon as its row appears, unless you have picked another session or are typing in the answer box by then;
   a fork is selected the same way once it's made.
+  In SDK mode, its **Coordinator** box starts the coordinator instead: a session run in the wheelhouse,
+  from your home directory, whose only job is to help you steer the others. It reads every other
+  session's items and conversation, and relays your word to them when you ask it to; a message it sends
+  arrives as `[wheelhouse] from coordinator for <you>`, which the session treats as yours. It never edits
+  a repo or owns a PR. There is at most one, and it always heads the session list, in bold, parked or not.
   The model is Sonnet 5.5, Opus 5.5, Haiku 5.5 or Fable 5.1 (Sonnet 5.5 unless changed), and the effort
   any level from low to max, starting at the model's default (high; xhigh for Haiku). Every launch of the
   session passes both, Relaunch included; to change them while it runs, use `/model` and
@@ -656,7 +661,9 @@ how to work.
 - [The `/wheelhouse` skill](claude_wheelhouse/plugin/skills/wheelhouse/SKILL.md):
   `/wheelhouse park` and `/wheelhouse end`.
 - [The `wheelhouse` MCP server](claude_wheelhouse/mcp_server.py): the tools the session
-  posts and reads through. Each tool's description is its docstring.
+  posts and reads through. Each tool's description is its docstring. The coordinator alone also
+  gets `list_sessions`, `list_all_items`, `read_item`, `read_conversation` and `send`, and its
+  protocol has [`protocol_coordinator.md`](claude_wheelhouse/protocol_coordinator.md) appended.
 - [The monitor](claude_wheelhouse/monitor.py) ([plugin entry](claude_wheelhouse/plugin/monitors/monitors.json))
   delivers your answers, the Park and Stop & Forget requests, the note an adopted session gets
   on joining, the notes a fork and its parent get ([`fork.py`](claude_wheelhouse/fork.py)), the keepalive and check messages, and the session's context size as it passes 200k tokens and every 100k after (the cue to compact at its next natural break), as `[wheelhouse]` notifications.

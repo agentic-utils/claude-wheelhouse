@@ -23,6 +23,8 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from .store import FROM_COORDINATOR
+
 PROJECTS = Path.home() / ".claude/projects"
 TAIL_BYTES = 1024 * 1024   # read from the end; older turns are left out
 MAX_ENTRIES = 80
@@ -44,8 +46,17 @@ WHEELHOUSE_TOOL = re.compile(r"^mcp__(?:.*_)?wheelhouse__")
 # <person> (general):" heads each one. A host types them as a user turn, a block each; a tab
 # session's monitor prints them as one notification line, a batch "from <person>, 3 answers:"
 # with blocks split by " ‖ " and each message's newlines flattened to " ⏎ ".
-BATCH = re.compile(r"\[wheelhouse\] from \S+, \d+ answers: ")
-FROM = re.compile(r"(?:\[wheelhouse\] from \S+ )?(on \S+|\(general\)):\s")
+# One the coordinator sent for the person (#413) says "from coordinator for <person>"; a batch
+# mixing theirs and the person's has no sender in its head, and one before each block instead.
+BATCH = re.compile(r"\[wheelhouse\] (?:from (coordinator for )?\S+, )?\d+ answers: ")
+FROM = re.compile(r"(?:(?:\[wheelhouse\] )?from (coordinator for )?\S+ )?(on \S+|\(general\)):\s")
+# heads a general message the coordinator sent, in the conversation, so the person tells it from their own
+COORDINATOR_MARK = "_from the coordinator, for you_\n\n"
+
+
+def marked(body: str, kind: str | None) -> str:
+    """A general message's text as the conversation shows it: the coordinator's marked."""
+    return COORDINATOR_MARK + body if kind == FROM_COORDINATOR else body
 CUT = re.compile(r"\[cut short, full text: get_input\(message_id=(\d+)\)\] ")
 CUT_MARK = " [cut short]"   # a message shown as it arrived, cut, when its full text has gone
 # a subagent's own tool for handing its result back to the session that started it: its
@@ -272,20 +283,21 @@ def general_text(text: str, full=None) -> str | None:
     newlines restored; None if it carried only answers on items or the wheelhouse's notices.
     One the monitor cut short is shown whole from full(message id), the wheelhouse's copy,
     or as it arrived and marked as cut if that has gone."""
+    every = False   # a batch all from the coordinator says so once, in its head
     if batch := BATCH.match(text):   # a monitor line carrying several messages
-        parts = text[batch.end():].split(" ‖ ")
+        parts, every = text[batch.end():].split(" ‖ "), bool(batch.group(1))
     else:   # a host's turn, a block per message, or a monitor line carrying one
         parts = re.split(r"\n\n(?=\[wheelhouse\] )", text)
     kept = []
     for part in parts:
         head = FROM.match(part)
-        if head and head.group(1) == "(general)":
+        if head and head.group(2) == "(general)":
             said = part[head.end():].strip()
             if cut := CUT.match(said):
                 said = (full and full(int(cut.group(1)))) or said[cut.end():].replace(" ⏎ ", "\n") + CUT_MARK
             else:
                 said = said.replace(" ⏎ ", "\n")
-            kept.append(said)
+            kept.append(marked(said, FROM_COORDINATOR if every or head.group(1) else None))
     return "\n\n".join(kept) or None
 
 

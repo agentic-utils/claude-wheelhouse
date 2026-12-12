@@ -1236,7 +1236,7 @@ class Daemon:
         self.no_remote_tab(request, how)
         return self.hub.new_session(cwd, text(body, "name", False) or "", text(body, "ticket", False) or "",
                                     text(body, "brief", False) or "", how, text(body, "model", False),
-                                    text(body, "effort", False))
+                                    text(body, "effort", False), text(body, "role", False) or None)
 
     def session_command(self, request: Request, body: dict) -> Done:
         """Relaunch with the host a client was shown, (pid, start time), stops that host and

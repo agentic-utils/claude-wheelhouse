@@ -95,7 +95,14 @@ the designs. Read the matching `.plan/` doc before changing a feature it covers.
   (`handoffs/<session id>.md` beside the database) that `write_handoff` writes. Compaction's
   steps are SDK only (`SDK_ONLY`). Never imports Textual.
 - `mcp_server.py`: the per-session `wheelhouse` MCP server. Each tool's docstring is its
-  description to Claude, so it is user-facing text.
+  description to Claude, so it is user-facing text. The coordinator's own tools (#413,
+  `.plan/coordinator.md`) register with `coordinator_tool`: refused for any other session, and
+  removed from its server at start (`COORDINATOR_TOOLS`). The coordinator is the session whose
+  `sessions.role` is `store.COORDINATOR` (`store.is_coordinator`): at most one, SDK-hosted, at
+  the head of the session list (`ordering.session_key`'s band), never a PR's owner
+  (`Store.post_pr`, `Hub.sync_prs`). What it sends goes through `hub.send_or_queue` with
+  `messages.kind` `store.FROM_COORDINATOR`, labelled `from coordinator for <person>`
+  (`monitor.sender`).
 - `monitor.py` and `plugin/`: the tab session's plugin monitor and `/wheelhouse` skill.
 - `adopt.py`: adopting a session the wheelhouse didn't launch.
 - `fork.py`: forking a session (`Hub.fork`): its transcript copied by the Agent SDK's
@@ -209,7 +216,8 @@ the designs. Read the matching `.plan/` doc before changing a feature it covers.
 - `splitter.py`, `knurl.py`, `emoji.py`, `unsent.py`: TUI pieces (dividers, scrollbars,
   emoji shortcodes, unsent text).
 - `protocol.md`, `protocol_sdk.md`, `protocol_tab.md`, `protocol_decisions.md`: what a
-  launched session is told. `claude-wheelhouse protocol` prints it as a session gets it.
+  launched session is told; `protocol_coordinator.md` is appended for the coordinator
+  (`launch.protocol_for`). `claude-wheelhouse protocol` prints it as a session gets it.
 
 `modules/` holds the modules (`.plan/modules.md`), each its own distribution, a uv workspace
 member and a dependency group of the same name (`pyproject.toml`): `modules/stats` is
