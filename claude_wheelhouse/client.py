@@ -1206,9 +1206,9 @@ class RemoteClient:
         return self.done("/relaunch-all", {"sids": sids})
 
     def new_session(self, cwd: str, name: str, ticket: str, brief: str, runner: str, model: str | None = None,
-                    effort: str | None = None, role: str | None = None) -> Done:
+                    effort: str | None = None) -> Done:
         return self.done("/sessions", {"cwd": cwd, "name": name, "ticket": ticket, "brief": brief, "runner": runner,
-                                       "model": model, "effort": effort, "role": role})
+                                       "model": model, "effort": effort})
 
     def adopt(self, candidate: adopt.Candidate, name: str) -> Done:
         return self.done("/adopt", {"id": candidate.id, "name": name})

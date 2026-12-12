@@ -35,7 +35,7 @@ from . import adopt, api, away, quickshell, compactor, features, fingerprint, fo
 from .docroots import DOC_CAP
 from .host import (KEEPALIVE_AFTER, KEEPALIVE_TOKENS, MCP_CONNECTOR, MCP_DOS, keepalive_body,
                    waits_on_person)
-from .store import (COMPACT_QUESTION, COORDINATOR, is_coordinator, CYCLE_HELD, NOTES_WAIT, Refused, Busy, REQUESTS, wheelhouse_item, COMPACT_TIMEOUT, OP_DOING, PARK_WITHIN, STARTING_WITHIN, HANDOVER_WITHIN, DISMISSABLE, compacting_now, operating, op_overdue, PRS_SINCE, STATUSES, SessionGone, requested_expired, Store, can_queue,
+from .store import (COMPACT_QUESTION, COORDINATOR, COORDINATOR_NAME, is_coordinator, CYCLE_HELD, NOTES_WAIT, Refused, Busy, REQUESTS, wheelhouse_item, COMPACT_TIMEOUT, OP_DOING, PARK_WITHIN, STARTING_WITHIN, HANDOVER_WITHIN, DISMISSABLE, compacting_now, operating, op_overdue, PRS_SINCE, STATUSES, SessionGone, requested_expired, Store, can_queue,
                     PROTOCOL_VERSION, mcp_behind, mcp_servers, mode, needs_relaunch, now as store_now, runner, standing)
 
 RUNNING = ("live", "stalled", "starting")
@@ -430,6 +430,7 @@ class Done:
         return self
 
 
+COORDINATOR_RETRY = 5 * 60   # seconds: the least time between two failed starts of the coordinator (#420)
 DIGEST_LINES = 40   # the most items one coordinator digest lists, then how many more
 
 
@@ -515,6 +516,7 @@ class Hub:
         # its turn ends (after_turns, #378), with whether it may come back in a tab. Kept in memory
         # only: a hub started again forgets them, and their ⟳ stays for Relaunch all again
         self.after_turn: dict[str, bool] = {}
+        self.coordinator_failed: float | None = None   # when keep_coordinator last failed (monotonic, #420)
         self.hosts_seen: set[str] = set()   # hosted sessions seen running by this hub (watch_hosts)
         # sessions whose host Relaunch has stopped: started again once it has gone. Each has
         # a monotonic deadline and the stopped host, (pid, start time). Kept in the store too
@@ -1250,6 +1252,32 @@ class Hub:
         done.sid = sid
         return done
 
+    def keep_coordinator(self, at: float | None = None) -> Done | None:
+        """In SDK mode, a coordinator started when there is none (#420): hosted, from the home
+        directory, at the default model and effort, with no brief, as New session made one.
+        One there already, running or not, is left to Restore and Relaunch: never a second
+        (create_session refuses one, so racing calls make one between them). A start that
+        fails is said on stderr and tried again only COORDINATOR_RETRY seconds later. The
+        daemon calls it at each tick (Daemon.coordinate); None if nothing was tried."""
+        at = time.monotonic() if at is None else at
+        if not self.sdk or self.store.coordinator() is not None:
+            return None
+        if self.coordinator_failed is not None and at - self.coordinator_failed < COORDINATOR_RETRY:
+            return None
+        try:
+            done = self.new_session(os.path.expanduser("~"), COORDINATOR_NAME, "", "", "sdk", role=COORDINATOR)
+        except Exception as e:   # the store locked, the home directory unreadable...
+            done = Done(False).say(f"{type(e).__name__}: {e}", "error")
+        if done.ok:
+            self.coordinator_failed = None
+            print("wheelhouse: started the coordinator", file=sys.stderr, flush=True)
+        else:
+            self.coordinator_failed = at
+            why = "; ".join(n.text for n in done.notices) or "no reason given"
+            print(f"wheelhouse: couldn't start the coordinator ({why}): trying again in "
+                  f"{COORDINATOR_RETRY // 60} minutes", file=sys.stderr, flush=True)
+        return done
+
     def adoptable(self) -> list[adopt.Candidate]:
         """The Claude Code sessions on disk that have no row: forgotten, or never known (adopt.candidates)."""
         return adopt.candidates(self.store)
@@ -1446,9 +1474,12 @@ class Hub:
         return Done()
 
     def rename(self, sid: str, name: str | None) -> Done:
-        """Whether the name changed: not if cancelled (None) or the same."""
+        """Whether the name changed: not if cancelled (None) or the same. Never the
+        coordinator's: it is always COORDINATOR_NAME (#420)."""
         if name is None or name == self.row(sid)["name"]:
             return Done(False)
+        if is_coordinator(self.row(sid)):
+            return Done(False).say(f"the coordinator is always named {COORDINATOR_NAME}", "warning")
         self.store.rename(sid, name)
         return Done().say(f"renamed to {name}" if name else "name cleared: it shows its directory")
 

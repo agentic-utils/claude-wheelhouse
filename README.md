@@ -572,8 +572,10 @@ session.
   model and effort) opens Claude in a Windows Terminal tab. The new session is selected in the session list
   as soon as its row appears, unless you have picked another session or are typing in the answer box by then;
   a fork is selected the same way once it's made.
-  In SDK mode, its **Coordinator** box starts the coordinator instead: a session run in the wheelhouse,
-  from your home directory, whose only job is to help you steer the others. It reads every other
+  In SDK mode, the wheelhouse also runs the **Coordinator** by itself: whenever there is none, the
+  daemon starts one, in the wheelhouse and from your home directory, at the default model and effort
+  (Stop & Forget it and a fresh one starts within seconds; a parked one stays parked until you Unpark it).
+  It is always named Coordinator, and its only job is to help you steer the others. It reads every other
   session's items and conversation, and relays your word to them when you ask it to; a message it sends
   arrives as `[wheelhouse] from coordinator for <you>`, which the session treats as yours, and goes at
   once, whatever that session's send mode. Asked to, it also sends a session's queue as Send does, and

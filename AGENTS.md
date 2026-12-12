@@ -103,7 +103,10 @@ the designs. Read the matching `.plan/` doc before changing a feature it covers.
   description to Claude, so it is user-facing text. The coordinator's own tools (#413,
   `.plan/coordinator.md`) register with `coordinator_tool`: refused for any other session, and
   removed from its server at start (`COORDINATOR_TOOLS`). The coordinator is the session whose
-  `sessions.role` is `store.COORDINATOR` (`store.is_coordinator`): at most one, SDK-hosted, at
+  `sessions.role` is `store.COORDINATOR` (`store.is_coordinator`), always named `store.COORDINATOR_NAME`
+  (`Store.create_session` forces it, `Store` open renames an older one, `Hub.rename` refuses), and
+  started by the daemon whenever there is none in SDK mode (#420, `Hub.keep_coordinator`, from
+  `Daemon.tick` when `coordinate`, which only the daemon's `main` sets): at most one, SDK-hosted, at
   the head of the session list (`ordering.session_key`'s band), never a PR's owner
   (`Store.post_pr`, `Hub.sync_prs`). What it sends goes through `hub.send_or_queue` with
   `messages.kind` `store.FROM_COORDINATOR`, labelled `from coordinator for <person>`

@@ -7,7 +7,7 @@ v0 is for playing with for a few days. Anything that proves unneeded gets droppe
 ## What Doug sees
 
 - **Session list.** The coordinator is always the top row, in bold, above the ordering rules (parked included). There is at most one.
-- **Making one.** The New session dialog gets a "Coordinator" tick box. It is SDK-hosted and starts in the home directory, not a repo.
+- **Making one.** In SDK mode the daemon starts one by itself whenever there is no coordinator row (#420): at its start and on each tick, so Stop & Forget brings a fresh one. It is SDK-hosted, starts in the home directory, not a repo, at the default model and effort with no brief, and is always named "Coordinator" (a rename is refused). One that exists but is parked or dead is left to Unpark, Restore and Relaunch. A start that fails is logged and tried again only after 5 minutes. New session has no Coordinator box.
 - **Its inbox.** Selecting the coordinator filters the inbox to its own items plus the items it has flagged from other sessions. A flagged row is the real item, prefixed with its session's name, and shows the coordinator's one-line reason in Detail. Answering it, deleting it or opening it acts on the owning session's item, exactly as if Doug had clicked into that session. Send and the send bar act on that session too. A flagged item leaves the inbox once it is closed, dismissed or deleted.
 - **Focus.** Doug tells the coordinator his focus in chat ("today it's the Magento staging work and anything blocking a merge"). The coordinator flags and unflags to match. There is no focus UI in v0.
 - **Clicking through.** Every other session still works as today.
@@ -51,7 +51,7 @@ The coordinator would cost a fortune if every item write in every session gave i
 
 GitHub issue first, then two stacked PRs:
 
-1. **The coordinator itself.** A `role` column on sessions, the tick box, top-row bold sort, the read and send tools, PR exclusion, and the protocol text with a protocol version bump.
+1. **The coordinator itself.** A `role` column on sessions, the tick box (replaced by the daemon's own start in #420), top-row bold sort, the read and send tools, PR exclusion, and the protocol text with a protocol version bump.
 2. **Its inbox, tidying and digests.** A `flags` table (coordinator sid, session, ref, why, created), the inbox filter and row prefix, Detail's reason line, the `tidy` tool with its approval check, and the digest timer in the daemon.
 
 ## Left out of v0

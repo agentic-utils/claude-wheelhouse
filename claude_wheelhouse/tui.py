@@ -80,7 +80,7 @@ from .knurl import KnurlRender
 from .splitter import SlotSplitter, Splitter, fit
 from textual.css.scalar import Unit
 from .tour import LIT as tour_lit, NOTES, PAUSED, ROWS as tour_rows, SHUN as tour_shun, TOPUP, TOUR, Tour, offered, opening
-from .store import (CLOSABLE, COORDINATOR, DEFAULT_THEN, closable, FROM_COORDINATOR, is_coordinator, DELETED, DISMISSABLE, FINISHED_RANK, PARENTS, RUNNABLE, SETTLED, SETTLED_RANK, SessionGone, Store, db_path, default_runner,
+from .store import (CLOSABLE, DEFAULT_THEN, closable, FROM_COORDINATOR, is_coordinator, DELETED, DISMISSABLE, FINISHED_RANK, PARENTS, RUNNABLE, SETTLED, SETTLED_RANK, SessionGone, Store, db_path, default_runner,
                     family, inbox_rank, mcp_servers, mode, pinned, runner, spared, stamp, standing)
 from .unsent import Unsent
 
@@ -3897,8 +3897,6 @@ class NewSession(Dialog):
             if sdk:   # the runner choice: SDK mode only (features.py, EXPERIMENTAL)
                 yield Checkbox("Open in a terminal tab instead of the wheelhouse",
                                runner == "tab" and not elsewhere, id="tab", disabled=elsewhere)
-                if not tour:   # the coordinator (#413): run in the wheelhouse, from the home directory
-                    yield Checkbox("Coordinator: reads every session and relays to them", id="coordinator")
             with Horizontal(classes="buttons"):
                 yield Button("Launch", variant="success", id="launch")
                 yield Button("Cancel", id="cancel")
@@ -3911,26 +3909,12 @@ class NewSession(Dialog):
             return
         # the box there only if SDK mode was on as it opened (made), and is now
         sdk = self.app.client.sdk and self.made[0]
-        coordinator = sdk and bool(self.query("#coordinator")) and self.query_one("#coordinator", Checkbox).value
         self.action_answer({"cwd": cwd, "name": self.query_one("#name", Input).value.strip(),
                             "ticket": self.query_one("#ticket", Input).value.strip(),
                             "brief": self.query_one("#brief", TextArea).text.strip(),
-                            "runner": "sdk" if sdk and (coordinator or not self.query_one("#tab", Checkbox).value)
-                            else "tab",
+                            "runner": "sdk" if sdk and not self.query_one("#tab", Checkbox).value else "tab",
                             "model": self.query_one("#model", Select).value,
-                            "effort": self.query_one("#effort", Select).value,
-                            **({"role": COORDINATOR} if coordinator else {})})
-
-    @on(Checkbox.Changed, "#coordinator")
-    def coordinating(self, event: Checkbox.Changed) -> None:
-        """Coordinator ticked: it runs in the wheelhouse, from the home directory unless another
-        is typed after (#413). Unticked: the tab box back as it was."""
-        tab = self.query_one("#tab", Checkbox)
-        if event.value:
-            tab.value = False
-            if not self.app.client.elsewhere:
-                self.query_one("#cwd", Input).value = str(Path.home())
-        tab.disabled = event.value or self.made[1]
+                            "effort": self.query_one("#effort", Select).value})
 
     @on(Select.Changed, "#model")
     def model_picked(self, event: Select.Changed) -> None:
