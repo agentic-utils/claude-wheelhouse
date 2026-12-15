@@ -6745,8 +6745,8 @@ class WheelhouseApp(App):
         """At each refresh: the dialog shown takes its place among the session's open
         permissions, or goes once its session isn't selected or its item has closed (answered
         elsewhere, withdrawn). With none shown, the selected session's oldest open permission
-        not dismissed opens one, once typing has paused (TICK_WAIT, as the tick waits) and
-        nothing else is in front. Its body is read off the UI thread (read_off) first, once."""
+        not dismissed opens one, once nothing has been pressed for PROMPT_QUIET, no focused box
+        holds unsent text (unsent_in_focus) and nothing else is in front. Its body is read off the UI thread (read_off) first, once."""
         shown = next((s for s in self.screen_stack if isinstance(s, PermissionPrompt)), None)
         sid = self.current_session()
         if shown is not None:
@@ -6780,22 +6780,28 @@ class WheelhouseApp(App):
 
     def unsent_in_focus(self) -> bool:
         """Whether the focused text box (an answer box, the helper's, any one-line box) holds
-        text not yet sent: the person is mid-message, and the dialog waits."""
+        text not yet sent, or the focused doc editor unsaved edits: the person is mid-message,
+        and the dialog waits."""
         box = self.focused
+        if isinstance(box, DocEditor):
+            return box.edited
         text = box.text if isinstance(box, TextArea) else box.value if isinstance(box, Input) else ""
         return bool(text.strip())
 
     def prompt_aside(self, event: events.Key) -> bool:
         """A key on the permission dialog that it doesn't keep (PermissionPrompt.KEEPS, a
         character, or its own binding) but the screen beneath binds (Alt+I to interrupt the
-        stuck session, Delete, ...): whether to dismiss it, as Esc does, so the key acts there."""
+        stuck session, Delete, ...) with an action it would run (check_action): whether to dismiss
+        it, as Esc does, so the key acts there."""
         prompt = self.screen
         if not isinstance(prompt, PermissionPrompt) or len(self.screen_stack) < 2 \
                 or event.key in PermissionPrompt.KEEPS or event.is_printable:
             return False
         if any(event.key in bindings.key_to_bindings for _, bindings in prompt._modal_binding_chain):
             return False   # its own, or its reason box's
-        return any(event.key in bindings.key_to_bindings for _, bindings in self.screen_stack[-2]._binding_chain)
+        return any(self._check_action_state(b.action, node)
+                   for node, bindings in self.screen_stack[-2]._binding_chain
+                   for b in bindings.key_to_bindings.get(event.key, ()))
 
     def prompt_read(self, key: tuple[str, str], thread) -> None:
         """A permission's body and whether it offers a rule, read: the dialog opens now if

@@ -685,3 +685,34 @@ async def test_the_item_going_from_under_the_editor_never_loses_the_edits(store,
         editor.focus()
         await pressed(pilot, "ctrl+s", lambda: doc[1].read_text() != DOC)
         assert doc[1].read_text() == DOC.replace("Build it.", "Typing Build it."), f"{desc}: saved"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("edit, opens, desc", [
+    (False, True, "the doc editor focused, unedited: the permission dialog opens"),
+    (True, False, "with unsaved edits in it: the dialog waits"),
+])
+async def test_the_permission_dialog_waits_only_for_a_doc_with_edits(store, tmp_path, monkeypatch, clock, edit, opens,
+                                                                      desc):
+    """#423 review: a focused doc editor holds the whole doc, which isn't unsent text; only its
+    edits are (DocEditor.edited)."""
+    from claude_wheelhouse import liveness
+    from test_tui import pick, prompted
+    monkeypatch.setattr(liveness, "status", lambda s, waking=False: "live")
+    sid = store.create_session(str(tmp_path), name="hosted", runner="sdk")
+    path = tmp_path / "plan.md"
+    path.write_text(DOC)
+    ref = store.post_doc(sid, "the plan", str(path))
+    store.post_permission(sid, "Bash: ls", "")
+    app = WheelhouseApp(store)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pick(app, pilot, sid)
+        app.items_table.move_cursor(row=app.items_table.get_row_index(f"{sid}|{ref}"))
+        await pilot.pause()
+        view, editor = app.detail, app.detail_editor
+        await click(pilot, view, row_with(view, "Build it."))
+        assert editor.has_focus and app.current_session() == sid, f"{desc}: editing, the session selected"
+        if edit:
+            editor.insert("more ")
+            await pilot.pause()
+        assert (await prompted(app, pilot, clock, shows=opens) is not None) == opens, desc

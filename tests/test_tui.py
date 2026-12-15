@@ -11867,7 +11867,8 @@ async def test_no_permission_dialog_without_a_live_host(store, tmp_path, monkeyp
     (0.0, "open", "a click as it opens was aimed at what was there: ignored"),
     (tui.Dialog.GRACE, "allowed", "after its grace: Allow"),
 ])
-async def test_a_click_as_the_permission_dialog_opens_is_ignored(store, tmp_path, live, clock, since, status, desc):
+async def test_a_click_as_the_permission_dialog_opens_is_ignored(store, tmp_path, monkeypatch, live, clock, since,
+                                                                 status, desc):
     """Review: a click aimed at the inbox's Deny that lands as the dialog opens must not hit its Allow."""
     sid = store.create_session(str(tmp_path), name="hosted", runner="sdk")
     ref = store.post_permission(sid, "Bash: gh pr merge 531", "")
@@ -11875,7 +11876,8 @@ async def test_a_click_as_the_permission_dialog_opens_is_ignored(store, tmp_path
     async with app.run_test(size=(180, 40)) as pilot:
         await pick(app, pilot, sid)
         prompt = await prompted(app, pilot, clock)
-        prompt.opened = prompt.now() - since
+        monkeypatch.setattr(prompt, "now", lambda: 100.0)   # the dialog's clock held: no wall-clock time
+        prompt.opened = 100.0 - since
         await pilot.click("#prompt-allow")
         await pilot.pause()
         assert isinstance(app.screen, tui.PermissionPrompt) == (status == "open"), desc
