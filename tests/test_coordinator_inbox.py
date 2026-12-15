@@ -8,7 +8,7 @@ from textual.widgets import DataTable, TextArea
 from claude_wheelhouse import features, mcp_server
 from claude_wheelhouse.client import LocalClient
 from claude_wheelhouse.hub import DIGEST_LINES, Hub, close_item
-from claude_wheelhouse.store import COORDINATOR, PROTOCOL_VERSION
+from claude_wheelhouse.store import COORDINATOR, PERMISSIONS_VERSION, PROTOCOL_VERSION
 from claude_wheelhouse.tui import WheelhouseApp
 
 
@@ -381,7 +381,7 @@ def test_a_steady_stream_is_told_within_the_hold(store, sid, coord, proxy):
     (lambda s, hub, c: s.set_parked(c, True), "parked"),
     (lambda s, hub, c: hub.statuses.update({c: "dead"}), "dead"),
     (lambda s, hub, c: s.db.execute("UPDATE sessions SET compaction = 'compacting' WHERE id = ?", (c,)), "compacting"),
-    (lambda s, hub, c: s.db.execute("UPDATE sessions SET code_version = ? WHERE id = ?", (PROTOCOL_VERSION - 1, c)),
+    (lambda s, hub, c: s.db.execute("UPDATE sessions SET code_version = ? WHERE id = ?", (PERMISSIONS_VERSION - 1, c)),
      "older code: it has no answer_permission"),
     (lambda s, hub, c: s.post_permission(c, "Bash: ls", "body") and None, "its own prompt, answered as any session's"),
 ])
@@ -406,3 +406,22 @@ def test_the_digest_leaves_permissions_to_tell_permissions(store, sid, coord, di
     clock["now"] = "2026-12-12T11:05:00+00:00"
     hub.digest_coordinator(at=300)
     assert notices() == ["Activity since 11:00Z:\ndemo T1 task [todo] build it"], notices()
+
+
+def test_a_later_protocol_still_tells_a_coordinator_with_answer_permission(store, sid, coord, proxy, monkeypatch):
+    hub, notices = proxy
+    store.db.execute("UPDATE sessions SET code_version = ? WHERE id = ?", (PERMISSIONS_VERSION, coord))
+    monkeypatch.setattr("claude_wheelhouse.store.PROTOCOL_VERSION", PERMISSIONS_VERSION + 5)
+    hub.sessions = store.sessions()
+    store.post_permission(sid, "Bash: ls", "body")
+    hub.tell_permissions(at=0)
+    hub.tell_permissions(at=5)
+    assert notices() == [f"{RAISED}\ndemo P1: Bash: ls"], "pinned to PERMISSIONS_VERSION, not the newest protocol"
+
+
+def test_the_local_hub_tells_permissions_at_each_tick(store, monkeypatch):
+    called = []
+    client = LocalClient(store)
+    monkeypatch.setattr(client, "tell_permissions", lambda: called.append(True))
+    client.background()
+    assert called == [True], "--local: told as the daemon's tick tells it"

@@ -50,9 +50,9 @@ Doug answers other sessions' permission prompts in the coordinator's inbox as qu
 
 - **Told at once.** The daemon tells the coordinator of each prompt any other session raises, without waiting for the digest: `[wheelhouse] Permission prompts waiting on the person`, one line per prompt with its session, ref and tool call, and whether Claude Code offered a rule. A burst goes as one notice, once no new prompt has come for 2 seconds (at most 10 seconds after the first). A prompt answered before it is told is never told. The digest leaves permissions out.
 - **Asked as a question.** The coordinator posts each as a question of its own: the session, the tool and the full call, standing on its own, with the options allow, always (only when offered) and deny.
-- **Answered by Doug.** When he answers that question, or says so in chat ("approve Norgro's merge"), the coordinator calls `answer_permission` with his message's id. It writes the same answer the inbox's buttons do (`Store.answer_permission`), marked as the coordinator's, so the session's host picks it up as usual.
+- **Answered by Doug.** When he answers that question, or says so in chat ("approve Norgro's merge"), the coordinator calls `answer_permission` with his message's id, which must be written after the prompt was raised, so an earlier "go" never answers a newer prompt. It writes the same answer the inbox's buttons do (`Store.answer_permission`), marked as the coordinator's, so the session's host picks it up as usual.
 - **Answered elsewhere.** When Doug answers one in its own session or dialog, or Claude Code withdraws it, the coordinator is told (`Answered elsewhere or withdrawn`) and closes its question. Never for one it answered itself.
-- **Not told.** The coordinator's own prompts, which Doug answers as any session's. Nothing goes while it is parked, dead, mid-operation or on older code without the tool: the changes wait. A daemon restart tells every prompt still open again, and the coordinator skips any it already asked about.
+- **Not told.** The coordinator's own prompts, which Doug answers as any session's. Nothing goes while it is parked, dead, mid-operation or on code older than `PERMISSIONS_VERSION` (no tool): the changes wait. A daemon restart tells every prompt still open again, and the coordinator skips any it already asked about.
 
 ## Never owning PRs
 

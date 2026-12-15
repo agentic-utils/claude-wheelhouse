@@ -36,7 +36,8 @@ from .docroots import DOC_CAP
 from .host import (KEEPALIVE_AFTER, KEEPALIVE_TOKENS, MCP_CONNECTOR, MCP_DOS, keepalive_body,
                    waits_on_person)
 from .store import (COMPACT_QUESTION, COORDINATOR, COORDINATOR_NAME, OFFERS_RULE, is_coordinator, CYCLE_HELD, NOTES_WAIT, Refused, Busy, REQUESTS, wheelhouse_item, COMPACT_TIMEOUT, OP_DOING, PARK_WITHIN, STARTING_WITHIN, HANDOVER_WITHIN, DISMISSABLE, compacting_now, operating, op_overdue, PRS_SINCE, STATUSES, SessionGone, requested_expired, Store, can_queue,
-                    PROTOCOL_VERSION, mcp_behind, mcp_servers, mode, needs_relaunch, now as store_now, runner, standing)
+                    PROTOCOL_VERSION, mcp_behind, mcp_servers, mode, needs_relaunch, now as store_now, proxies_permissions, runner,
+                    standing)
 
 RUNNING = ("live", "stalled", "starting")
 RUN_GRACE = liveness.STARTING_GRACE   # seconds a command's tab has to take its run up (sweep_runs, #339)
@@ -2080,7 +2081,7 @@ class Hub:
         question (never one it answered itself, store.answer_permission's by). A burst goes as
         one notice, once no change has come for PERMISSION_SETTLE seconds (at most
         PERMISSION_HOLD_MAX after the first); one answered before it goes is never told. Only to
-        a live coordinator on this protocol or newer (an older one has no answer_permission),
+        a live coordinator on PERMISSIONS_VERSION or newer (an older one has no answer_permission),
         not parked or mid-operation: until it is, the changes wait. Never its own prompts, which
         the person answers as any session's. A hub's start tells every prompt open then."""
         at = time.time() if at is None else at
@@ -2100,7 +2101,7 @@ class Hub:
         for key in [k for k in proxy.pending if k not in waiting and k not in proxy.told]:
             del proxy.pending[key]   # answered before it was told: never told
         if (not proxy.pending or s["parked"] or self.statuses.get(s["id"]) not in ("live", "stalled")
-                or operating(s) or needs_relaunch(s)):
+                or operating(s) or not proxies_permissions(s)):
             return
         if at - max(proxy.pending.values()) < PERMISSION_SETTLE and at - min(proxy.pending.values()) < PERMISSION_HOLD_MAX:
             return

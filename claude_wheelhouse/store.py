@@ -157,6 +157,7 @@ PARKED_UNCOMPACTED = "Parked without compacting"   # the decision a session's re
 # the activity lines that end a turn: the host's idle and interrupted lines, and its errors and stops
 COMPACT_ENDS = ("idle", "interrupted", "error", "stopped")
 DRAFTS_VERSION = 2   # the first that holds a queued answer until it is sent
+PERMISSIONS_VERSION = 37   # the first whose coordinator has answer_permission (#423): told of other sessions' prompts
 # How a session's answers go until the person toggles it: "queued" holds them until sent,
 # "immediate" sends each as it's submitted. Stored per session; NULL means this default.
 DEFAULT_MODE = "queued"
@@ -455,6 +456,8 @@ CREATE INDEX IF NOT EXISTS messages_session_author ON messages (session_id, auth
 CREATE INDEX IF NOT EXISTS items_session_at ON items (session_id, session_at);
 CREATE INDEX IF NOT EXISTS items_session_created ON items (session_id, created_at);
 CREATE INDEX IF NOT EXISTS messages_drafts ON messages (session_id) WHERE draft = 1;
+-- waiting_permissions, each tick: the open permission prompts the coordinator is told of (#423)
+CREATE INDEX IF NOT EXISTS items_open_permissions ON items (id) WHERE kind = 'permission' AND status = 'open';
 -- AWAITING and PROCESSING, each tick: every item's messages grouped by (session_id, item_ref),
 -- read from this index alone (#268)
 CREATE INDEX IF NOT EXISTS messages_item ON messages (session_id, item_ref, draft, author, id, kind)
@@ -740,6 +743,12 @@ def mcp_behind(session, code: str, since: str) -> bool:
     same code again. None recorded (code from before mark_mcp): not known, so needs_relaunch
     alone says. Only a process that knows the wheelhouse's code can ask (Hub.outdated)."""
     return session["mcp_code"] is not None and session["mcp_code"] != code and (session["mcp_started_at"] or "") <= since
+
+
+def proxies_permissions(session) -> bool:
+    """The coordinator's code has answer_permission (#423), so the hub tells it of other
+    sessions' permission prompts. Pinned, so a later protocol bump never silences it."""
+    return (session["code_version"] or 0) >= PERMISSIONS_VERSION
 
 
 def can_queue(session) -> bool:
@@ -1137,8 +1146,14 @@ class Store:
                 Store.drop_compact_command(db, sid)
                 Store.staged(db, sid, ends, why)
         if s[f"{what}_told_at"] or (what == "park" and s["op_state"] == "parking"):
-            db.execute("INSERT INTO messages (session_id, author, body, created_at) VALUES (?, 'person', ?, ?)",
-                       (sid, CANCELLED.format(what=what), now()))
+            Store.say_cancelled(db, sid, what)
+
+    @staticmethod
+    def say_cancelled(db, sid: str, what: str) -> None:
+        """The cancel message a told session hears: the wheelhouse's notice, never the person's own
+        words, so the coordinator's asked can't cite one (#423)."""
+        db.execute("INSERT INTO messages (session_id, author, body, created_at, kind) VALUES (?, 'person', ?, ?, 'notice')",
+                   (sid, CANCELLED.format(what=what), now()))
 
     @staticmethod
     def refuse_late(db, sid: str, what: str, call: str) -> None:
@@ -1651,10 +1666,7 @@ class Store:
                 self.drop_park_cycle(db, sid)
             self.move_op(db, sid, what, "cancelled", since=("requested", "told"))
             if told:
-                db.execute(
-                    "INSERT INTO messages (session_id, author, body, created_at) VALUES (?, 'person', ?, ?)",
-                    (sid, f"The person cancelled the {what} request: carry on as before.", now()),
-                )
+                self.say_cancelled(db, sid, what)
 
     def heartbeat(self, sid: str) -> None:
         with self.tx() as db:

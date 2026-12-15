@@ -582,12 +582,13 @@ def send_queue(session: str) -> str:
 
 def asked_by(asked: int, what: str = "close"):
     """close_session's, park_sessions' and answer_permission's check: asked is the id of the person's own message in
-    this (the coordinator's) session, sent in their own words (Store.person_said's rule).
-    ValueError saying what's wrong."""
+    this (the coordinator's) session, sent in their own words (Store.person_said's rule). The
+    message, or ValueError saying what's wrong."""
     m = _store.message(_sid, asked)
     if m is None or m["kind"] is not None:
         raise ValueError(f"asked must be the id of the person's own message in your session asking for this "
                          f"{what}; {asked} isn't one")
+    return m
 
 
 VERB = {"end": "stop & forget", "park": "park"}   # act_on's lines, by request
@@ -659,9 +660,9 @@ def answer_permission(session: str, ref: str, decision: str, asked: int, message
     Allow, Always allow and Deny buttons do, once they have said which: in answer to your question
     about it, or in chat. decision: allow, always (allow, and keep the rule Claude Code offered:
     only when it offered one) or deny. asked: the id of the person's own message in your session
-    that said so: its header says `(message N)`. message: with deny, what the session should do
+    that said so, written after the prompt was raised: its header says `(message N)`. message: with deny, what the session should do
     instead, if the person said. session: its name or id."""
-    asked_by(asked, "answer")
+    said = asked_by(asked, "answer")
     if decision not in PERMISSION_DECISIONS:
         raise ValueError(f"decision must be allow, always or deny, not {decision!r}")
     s, ref, item = other_item(session, ref)
@@ -671,6 +672,9 @@ def answer_permission(session: str, ref: str, decision: str, asked: int, message
     gone = f"{name} {ref} was answered already ({{}}): close your question about it"
     if item["status"] != "open":
         raise ValueError(gone.format(item["status"]))
+    if datetime.fromisoformat(said["created_at"]) < datetime.fromisoformat(item["created_at"]):
+        raise ValueError(f"message {asked} was written before {name} raised {ref}, so it can't answer it: ask the "
+                         "person about this prompt and cite their answer")
     if decision == "always" and item["answer"] != OFFERS_RULE:
         raise ValueError(f"Claude Code offered no rule to keep for {name} {ref}: allow or deny it")
     try:
