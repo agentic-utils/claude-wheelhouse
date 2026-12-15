@@ -92,10 +92,12 @@ class LocalClient(Hub):
 
     def background(self) -> None:
         """The hub's reading at each tick: context sizes, the tab sessions' keepalive, the
-        sessions' context notices, subagents, the account's usage."""
+        sessions' context notices, the coordinator's digest and permission prompts, subagents, the
+        account's usage."""
         self.read_contexts()
         self.keep_warm()
         self.digest_coordinator()
+        self.tell_permissions()
         self.tell_context()
         self.watch_agents()
         self.fetch_usage()

@@ -9,10 +9,11 @@ from types import SimpleNamespace
 import pytest
 from textual.widgets import DataTable
 
-from claude_wheelhouse import features, host, launch, mcp_server, models, monitor, ordering, transcript, tui
+from claude_wheelhouse import features, host, hub, launch, mcp_server, models, monitor, ordering, transcript, tui
 from claude_wheelhouse.daemon import Daemon, hosts
 from claude_wheelhouse.hub import COORDINATOR_RETRY, Hub
-from claude_wheelhouse.store import COORDINATOR, COORDINATOR_NAME, FROM_COORDINATOR, PRS_SINCE, Store, is_coordinator
+from claude_wheelhouse.store import (COORDINATOR, COORDINATOR_NAME, FROM_COORDINATOR, PRS_SINCE, Store,
+                                     is_coordinator)
 from claude_wheelhouse.tui import BLANK, WheelhouseApp
 
 URL = "https://github.com/agentic-utils/claude-wheelhouse/pull/108"
@@ -191,6 +192,7 @@ CALLS = [
     ("send_queue", {"session": "demo"}),
     ("close_session", {"sessions": ["demo"], "asked": 1}),
     ("park_sessions", {"sessions": ["demo"], "asked": 1}),
+    ("answer_permission", {"session": "demo", "ref": "P1", "decision": "allow", "asked": 1}),
     ("flag", {"session": "demo", "ref": "T1", "why": "it blocks a merge"}),
     ("unflag", {"session": "demo", "ref": "T1"}),
     ("tidy", {"items": {"demo": ["T1"]}, "approval": "Q1"}),
@@ -417,7 +419,7 @@ def test_the_inbox_thread_says_the_coordinator_sent_it(store, sid):
 def test_send_never_answers_a_permission(store, sid, coord):
     add_item(store, sid, "P1", "permission", "open", "Bash: rm -rf build", "2026-12-12T10:00:00+00:00")
     as_session(store, coord)
-    with pytest.raises(Exception, match="permission prompts are answered by the person"):
+    with pytest.raises(Exception, match="never answered by a message: .* call answer_permission"):
         mcp_server.send("demo", "allow it", ref="P1")
     assert store.pending(sid) == [] and store.drafts(sid) == []
 
@@ -554,3 +556,70 @@ def test_park_sessions_needs_the_persons_ask_and_never_itself(store, sid, coord,
     assert not store.session(sid)["parked"], "a bad name parks nothing"
     said = mcp_server.park_sessions(["demo", "other", sid], asked)
     assert said.splitlines() == ["demo: parked (dead: nothing to stop)", "other: asked to park"], said
+
+
+# answering other sessions' permission prompts (#423)
+
+@pytest.mark.parametrize("ref, decision, asked, message, refused, said, desc", [
+    ("P1", "allow", "none", "", True, "isn't one", "asked names no message"),
+    ("P1", "allow", "demo", "", True, "isn't one", "asked is a message in another session"),
+    ("P1", "allow", "relay", "", True, "isn't one", "asked is the coordinator's own relay, not the person's words"),
+    ("P1", "allow", "cancel", "", True, "isn't one", "asked is the wheelhouse's own cancel message, not the person's"),
+    ("P1", "allow", "early", "", True, "written before demo raised P1", "asked is older than the prompt"),
+    ("P1", "allow", "same", "", True, "written before demo raised P1", "asked shares the prompt's second"),
+    ("P1", "allow", "output", "", True, "isn't one", "asked is a run's output, sent as the person's (#257)"),
+    ("P1", "maybe", "coord", "", True, "decision must be allow, always or deny", "a decision there isn't"),
+    ("T1", "allow", "coord", "", True, "demo T1 is a task, not a permission prompt", "not a permission"),
+    ("P9", "allow", "coord", "", True, "no item P9 in demo", "no such item"),
+    ("P2", "allow", "coord", "", True, r"demo P2 was answered already \(denied\): close your question", "already answered"),
+    ("P1", "always", "coord", "", True, "offered no rule to keep for demo P1", "always, with no rule offered"),
+    ("P1", "allow", "coord", "", False, "demo P1: allowed", "allow"),
+    ("P3", "always", "coord", "", False, "demo P3: allowed, and its rule kept", "always, with a rule offered"),
+    ("P1", "deny", "coord", " use rg ", False, "demo P1: denied", "deny, with the person's reason"),
+])
+def test_answer_permission(store, sid, coord, ref, decision, asked, message, refused, said, desc):
+    store.post_item(sid, "task", "build it")
+    store.post_permission(sid, "Bash: rm -rf build", "body")
+    store.post_permission(sid, "Bash: ls", "body")
+    store.answer_permission(sid, "P2", "deny", "no")
+    store.post_permission(sid, "Bash: make", "body", offers_rule=True)
+    ids = {"none": 9999, "demo": said_by_person(store, sid, "allow it"),
+           "relay": said_by_person(store, coord, "allow it", kind=FROM_COORDINATOR),
+           "early": said_by_person(store, coord, "go"),
+           "same": said_by_person(store, coord, "go"),
+           "coord": said_by_person(store, coord, "allow it")}
+    store.db.execute("UPDATE messages SET created_at = '2026-01-01T00:00:00+00:00' WHERE id = ?", (ids["early"],))
+    store.db.execute("UPDATE messages SET created_at = (SELECT created_at FROM items WHERE session_id = ? AND ref = 'P1') "
+                     "WHERE id = ?", (sid, ids["same"]))
+    store.db.execute("UPDATE messages SET created_at = '2027-01-01T00:00:00+00:00' WHERE id = ?", (ids["coord"],))
+    cmd, _ = store.post_command(coord, "echo allow", "to check the shell", want_output=True)
+    hub.send_or_queue(store, coord, cmd, "allow", now=True)   # what quickshell sends once it has run
+    ids["output"] = store.db.execute("SELECT max(id) FROM messages WHERE session_id = ?", (coord,)).fetchone()[0]
+    store.db.execute("UPDATE messages SET created_at = '2027-01-01T00:00:00+00:00' WHERE id = ?", (ids["output"],))
+    store.request(coord, "park")   # told, then cancelled: the wheelhouse's cancel message (store.say_cancelled)
+    store.db.execute("UPDATE sessions SET park_told_at = created_at WHERE id = ?", (coord,))
+    store.cancel_request(coord, "park")
+    ids["cancel"] = store.db.execute("SELECT max(id) FROM messages WHERE session_id = ?", (coord,)).fetchone()[0]
+    assert "cancelled the park request" in store.db.execute("SELECT body FROM messages WHERE id = ?",
+                                                           (ids["cancel"],)).fetchone()[0]
+    before = {r["ref"]: (r["status"], r["answer"]) for r in store.items(sid)}
+    as_session(store, coord)
+    if refused:
+        with pytest.raises(Exception, match=said):
+            mcp_server.answer_permission("demo", ref, decision, ids[asked], message)
+        assert {r["ref"]: (r["status"], r["answer"]) for r in store.items(sid)} == before, f"{desc}: nothing answered"
+        return
+    assert mcp_server.answer_permission("demo", ref, decision, ids[asked], message) == said, desc
+    item = store.item(sid, ref)
+    assert (item["status"], json.loads(item["answer"])) == (
+        "denied" if decision == "deny" else "allowed",
+        {"decision": decision, "message": message.strip(), "by": COORDINATOR}), desc
+
+
+def test_answer_permission_never_its_own(store, sid, coord):
+    store.post_permission(coord, "Bash: ls", "body")
+    asked = said_by_person(store, coord, "allow it")
+    as_session(store, coord)
+    with pytest.raises(Exception, match="no other session named 'coord'"):
+        mcp_server.answer_permission("coord", "P1", "allow", asked)
+    assert store.item(coord, "P1")["status"] == "open", "its own prompts are the person's to answer"

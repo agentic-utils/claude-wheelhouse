@@ -15,8 +15,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from . import authcheck, docroots, fingerprint, hub, liveness, monitor, steps, transcript, watchdog
-from .store import (FROM_COORDINATOR, GONE_TEXT, Refused, SessionGone, Store, closable, family, is_coordinator, mcp_named,
-                    mcp_servers,
+from .store import (COORDINATOR, FROM_COORDINATOR, GONE_TEXT, OFFERS_RULE, PERMISSION_DECISIONS, Refused, SessionGone,
+                    Store, closable, family, is_coordinator, mcp_named, mcp_servers,
                     pinned, redacted, runner, standing, wheelhouse_item)
 
 HEARTBEAT_SECONDS = 30
@@ -407,7 +407,8 @@ def end_session() -> str:
 NOT_COORDINATOR = "only the coordinator session has this tool"
 MAX_ITEMS = 200            # list_all_items' lines at most
 MAX_CONVERSATION = 40_000  # read_conversation's characters at most: the newest kept
-NOT_PERMISSIONS = "permission prompts are answered by the person in the wheelhouse, never relayed"
+NOT_PERMISSIONS = ("a permission prompt is never answered by a message: once the person has answered your question "
+                   "about it, call answer_permission")
 
 
 def coordinator_tool(fn):
@@ -580,13 +581,16 @@ def send_queue(session: str) -> str:
 
 
 def asked_by(asked: int, what: str = "close"):
-    """close_session's and park_sessions' check: asked is the id of the person's own message in
-    this (the coordinator's) session, sent in their own words (Store.person_said's rule).
-    ValueError saying what's wrong."""
+    """close_session's, park_sessions' and answer_permission's check: asked is the id of the person's own message in
+    this (the coordinator's) session, sent in their own words (Store.person_said's rule): never
+    on a command item, where a run's output goes as the person's (quickshell, #257). The message,
+    or ValueError saying what's wrong."""
     m = _store.message(_sid, asked)
-    if m is None or m["kind"] is not None:
+    on = m is not None and m["item_ref"] and _store.item(_sid, m["item_ref"])
+    if m is None or m["kind"] is not None or (on and on["kind"] == "command"):
         raise ValueError(f"asked must be the id of the person's own message in your session asking for this "
                          f"{what}; {asked} isn't one")
+    return m
 
 
 VERB = {"end": "stop & forget", "park": "park"}   # act_on's lines, by request
@@ -650,6 +654,40 @@ def park_sessions(sessions: list[str], asked: int, compact: bool = False) -> str
     running one compact once parked, only if the person asked for that (never for a terminal
     tab's). One line per session."""
     return "\n".join(act_on(s, "park", compact) for s in targets(sessions, asked, "park"))
+
+
+@coordinator_tool
+def answer_permission(session: str, ref: str, decision: str, asked: int, message: str = "") -> str:
+    """Coordinator only. Answer another session's permission prompt for the person, as their
+    Allow, Always allow and Deny buttons do, once they have said which: in answer to your question
+    about it, or in chat. decision: allow, always (allow, and keep the rule Claude Code offered:
+    only when it offered one) or deny. asked: the id of the person's own message in your session
+    that said so, written after the prompt was raised: its header says `(message N)`. message: with deny, what the session should do
+    instead, if the person said. session: its name or id."""
+    said = asked_by(asked, "answer")
+    if decision not in PERMISSION_DECISIONS:
+        raise ValueError(f"decision must be allow, always or deny, not {decision!r}")
+    s, ref, item = other_item(session, ref)
+    name = hub.display_name(s)
+    if item["kind"] != "permission":
+        raise ValueError(f"{name} {ref} is a {item['kind']}, not a permission prompt")
+    gone = f"{name} {ref} was answered already ({{}}): close your question about it"
+    if item["status"] != "open":
+        raise ValueError(gone.format(item["status"]))
+    # stamped to the second, and the coordinator hears of a prompt 2 seconds after at least: a reply never shares its second
+    if datetime.fromisoformat(said["created_at"]) <= datetime.fromisoformat(item["created_at"]):
+        raise ValueError(f"message {asked} was written before {name} raised {ref}, so it can't answer it: ask the "
+                         "person about this prompt and cite their answer")
+    if decision == "always" and item["answer"] != OFFERS_RULE:
+        raise ValueError(f"Claude Code offered no rule to keep for {name} {ref}: allow or deny it")
+    try:
+        _store.answer_permission(s["id"], ref, decision, message.strip(), by=COORDINATOR)   # as Hub.answer_permission
+    except KeyError:   # answered meanwhile
+        raise ValueError(gone.format("meanwhile")) from None
+    except SessionGone as e:
+        raise ValueError(f"{name} has been forgotten meanwhile") from e
+    return f"{name} {ref}: {'denied' if decision == 'deny' else 'allowed'}" + (
+        ", and its rule kept" if decision == "always" else "")
 
 
 def other_item(session: str, ref: str):

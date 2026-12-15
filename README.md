@@ -592,6 +592,11 @@ session.
   own, before it tidies other sessions' inboxes, and clears only what your answer approved, as `Delete`
   would, never a pinned item or an open question. The wheelhouse wakes it with a digest of what changed
   in the other sessions, at most every 5 minutes and only when something did (`COORDINATOR_EVERY`, below).
+  It also asks you other sessions' permission prompts: the wheelhouse tells it of each as it is raised,
+  and it posts it as a question of its own, with the tool and command and the options allow, always
+  (when Claude Code offers a rule) and deny. When you answer that question, or say so in chat ("allow
+  Norgro's merge"), it answers the prompt as your buttons would. It never answers one you haven't, and
+  it closes its question when you answer the prompt in its own session instead.
   The model is Sonnet 5.5, Opus 5.5, Haiku 5.5 or Fable 5.1 (Sonnet 5.5 unless changed), and the effort
   any level from low to max, starting at the model's default (high; xhigh for Haiku). Every launch of the
   session passes both, Relaunch included; to change them while it runs, use `/model` and
@@ -678,7 +683,7 @@ how to work.
 - [The `wheelhouse` MCP server](claude_wheelhouse/mcp_server.py): the tools the session
   posts and reads through. Each tool's description is its docstring. The coordinator alone also
   gets `list_sessions`, `list_all_items`, `read_item`, `read_conversation`, `send`, `send_queue`,
-  `close_session`, `park_sessions`, `flag`, `unflag` and `tidy`, and its
+  `close_session`, `park_sessions`, `answer_permission`, `flag`, `unflag` and `tidy`, and its
   protocol has [`protocol_coordinator.md`](claude_wheelhouse/protocol_coordinator.md) appended.
 - [The monitor](claude_wheelhouse/monitor.py) ([plugin entry](claude_wheelhouse/plugin/monitors/monitors.json))
   delivers your answers, the Park and Stop & Forget requests, the note an adopted session gets

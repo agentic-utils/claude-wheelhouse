@@ -146,7 +146,10 @@ DECISION_FIELDS = (("why", "Why"),)
 # send's now, message ids in its turns, and the protocol's rules on acting for the person.
 # 36: the coordinator parks sessions the person names (#420): park_sessions, and the protocol rule
 # to use it. An older coordinator asks each session to park itself.
-PROTOCOL_VERSION = 36
+# 37: the coordinator proxies other sessions' permission prompts (#423): it is told of each at once,
+# asks the person as a question of its own and answers with answer_permission. An older one has no
+# such tool, so the hub tells only a coordinator on this version or newer.
+PROTOCOL_VERSION = 37
 # the least time between two compactions a session asks for itself (request_compact), so a
 # confused one can't loop: seconds since its last accepted request
 MODEL_COMPACT_GAP = 30 * 60
@@ -154,6 +157,7 @@ PARKED_UNCOMPACTED = "Parked without compacting"   # the decision a session's re
 # the activity lines that end a turn: the host's idle and interrupted lines, and its errors and stops
 COMPACT_ENDS = ("idle", "interrupted", "error", "stopped")
 DRAFTS_VERSION = 2   # the first that holds a queued answer until it is sent
+PERMISSIONS_VERSION = 37   # the first whose coordinator has answer_permission (#423): told of other sessions' prompts
 # How a session's answers go until the person toggles it: "queued" holds them until sent,
 # "immediate" sends each as it's submitted. Stored per session; NULL means this default.
 DEFAULT_MODE = "queued"
@@ -235,6 +239,7 @@ HOST_QUESTION = '{"from": "AskUserQuestion"}'
 # and an open permission item for which Claude Code offered a rule to keep (Always, #423): the
 # answer replaces it. One posted by older code has none, so its dialog offers no Always
 OFFERS_RULE = '{"from": "can_use_tool", "always": true}'
+PERMISSION_DECISIONS = ("allow", "always", "deny")   # a permission item's answers (answer_permission)
 COMPACT_QUESTION_DONE = '{"from": "context nudge", "done": true}'
 # an item's answer column marks the host's question about an MCP server that needs signing in
 # or has failed (#179, .plan/mcp-reauth.md): the person's replies on it are the host's, never a turn
@@ -451,6 +456,8 @@ CREATE INDEX IF NOT EXISTS messages_session_author ON messages (session_id, auth
 CREATE INDEX IF NOT EXISTS items_session_at ON items (session_id, session_at);
 CREATE INDEX IF NOT EXISTS items_session_created ON items (session_id, created_at);
 CREATE INDEX IF NOT EXISTS messages_drafts ON messages (session_id) WHERE draft = 1;
+-- waiting_permissions, each tick: the open permission prompts the coordinator is told of (#423)
+CREATE INDEX IF NOT EXISTS items_open_permissions ON items (id) WHERE kind = 'permission' AND status = 'open';
 -- AWAITING and PROCESSING, each tick: every item's messages grouped by (session_id, item_ref),
 -- read from this index alone (#268)
 CREATE INDEX IF NOT EXISTS messages_item ON messages (session_id, item_ref, draft, author, id, kind)
@@ -736,6 +743,12 @@ def mcp_behind(session, code: str, since: str) -> bool:
     same code again. None recorded (code from before mark_mcp): not known, so needs_relaunch
     alone says. Only a process that knows the wheelhouse's code can ask (Hub.outdated)."""
     return session["mcp_code"] is not None and session["mcp_code"] != code and (session["mcp_started_at"] or "") <= since
+
+
+def proxies_permissions(session) -> bool:
+    """The coordinator's code has answer_permission (#423), so the hub tells it of other
+    sessions' permission prompts. Pinned, so a later protocol bump never silences it."""
+    return (session["code_version"] or 0) >= PERMISSIONS_VERSION
 
 
 def can_queue(session) -> bool:
@@ -1133,8 +1146,14 @@ class Store:
                 Store.drop_compact_command(db, sid)
                 Store.staged(db, sid, ends, why)
         if s[f"{what}_told_at"] or (what == "park" and s["op_state"] == "parking"):
-            db.execute("INSERT INTO messages (session_id, author, body, created_at) VALUES (?, 'person', ?, ?)",
-                       (sid, CANCELLED.format(what=what), now()))
+            Store.say_cancelled(db, sid, what)
+
+    @staticmethod
+    def say_cancelled(db, sid: str, what: str) -> None:
+        """The cancel message a told session hears: the wheelhouse's notice, never the person's own
+        words, so the coordinator's asked can't cite one (#423)."""
+        db.execute("INSERT INTO messages (session_id, author, body, created_at, kind) VALUES (?, 'person', ?, ?, 'notice')",
+                   (sid, CANCELLED.format(what=what), now()))
 
     @staticmethod
     def refuse_late(db, sid: str, what: str, call: str) -> None:
@@ -1647,10 +1666,7 @@ class Store:
                 self.drop_park_cycle(db, sid)
             self.move_op(db, sid, what, "cancelled", since=("requested", "told"))
             if told:
-                db.execute(
-                    "INSERT INTO messages (session_id, author, body, created_at) VALUES (?, 'person', ?, ?)",
-                    (sid, f"The person cancelled the {what} request: carry on as before.", now()),
-                )
+                self.say_cancelled(db, sid, what)
 
     def heartbeat(self, sid: str) -> None:
         with self.tx() as db:
@@ -2240,6 +2256,12 @@ class Store:
                                    "(SELECT item_ref FROM agent_items WHERE session_id = ? AND agent_id = ?)",
                                    (sid, last, sid, agent_id)).rowcount)
 
+    def waiting_permissions(self, but: str) -> list[sqlite3.Row]:
+        """Every open permission item of every session but one (the coordinator's), oldest first,
+        with its session's name: the prompts the coordinator is told of (#423, Hub.tell_permissions)."""
+        return self._all("SELECT i.*, s.name AS session_name FROM items i JOIN sessions s ON s.id = i.session_id "
+                         "WHERE i.kind = 'permission' AND i.status = 'open' AND i.session_id != ? ORDER BY i.id", (but,))
+
     def open_permissions(self, sid: str) -> list[str]:
         """The bodies of the session's open permission items: the tool calls its host waits on
         the person to approve (host.permission_body)."""
@@ -2468,17 +2490,19 @@ class Store:
                 and ((r["kind"] == "task" and r["status"] not in SETTLED["task"])
                      or (r["kind"] == "question" and r["status"] == "open"))]
 
-    def answer_permission(self, sid: str, ref: str, decision: str, message: str = "") -> None:
+    def answer_permission(self, sid: str, ref: str, decision: str, message: str = "", by: str | None = None) -> None:
         """The person's answer to a permission item: allow, always (allow, and keep the rule
-        Claude suggested) or deny (with what to do instead, optionally)."""
-        if decision not in ("allow", "always", "deny"):
+        Claude suggested) or deny (with what to do instead, optionally). by: COORDINATOR when the
+        coordinator gave it for them (#423), so it isn't told the prompt was answered elsewhere."""
+        if decision not in PERMISSION_DECISIONS:
             raise ValueError(f"decision must be allow, always or deny, not {decision!r}")
+        answer = {"decision": decision, "message": message} | ({"by": by} if by else {})
         with self.tx() as db:
             self._require(db, sid)
             done = db.execute("UPDATE items SET status = ?, answer = ?, updated_at = ? WHERE session_id = ? "
                               "AND ref = ? AND kind = 'permission' AND status = 'open'",
                               ("denied" if decision == "deny" else "allowed",
-                               json.dumps({"decision": decision, "message": message}), now(), sid, ref)).rowcount
+                               json.dumps(answer), now(), sid, ref)).rowcount
         if not done:
             raise KeyError(f"no open permission {ref} in this session")
 

@@ -13,7 +13,7 @@ from claude_wheelhouse import features, host as host_mod, launch
 from claude_wheelhouse import store as store_mod
 from claude_wheelhouse.host import (CANCELLED, compact_ask, HOST_QUESTION, Cycle, Host, format_turn,
                                     keep_notes, question_answers, question_item, tool_summary)
-from claude_wheelhouse.store import COMPACT_QUESTION, COMPACT_QUESTION_DONE, SessionGone
+from claude_wheelhouse.store import COMPACT_QUESTION, COMPACT_QUESTION_DONE, COORDINATOR, SessionGone
 from claude_wheelhouse.monitor import REQUEST_TEXT, request_text
 
 pytestmark = pytest.mark.usefixtures("sdk_on")   # hosts are SDK mode's
@@ -195,6 +195,10 @@ async def ask_and_answer(host, store, sid, name, inp, answer, context=None):
      "Deny's reason (the TUI's DenyReason) is the denial's message"),
     (lambda s, sid, ref: s.send(sid, "use rg instead", ref), "deny", None, "use rg instead",
      "a message on the item denies with that text"),
+    (lambda s, sid, ref: s.answer_permission(sid, ref, "always", by=COORDINATOR), "allow", ["rule"], None,
+     "the coordinator's answer_permission (#423): as the buttons'"),
+    (lambda s, sid, ref: s.answer_permission(sid, ref, "deny", "use rg instead", by=COORDINATOR), "deny", None,
+     "use rg instead", "the coordinator's deny, with the person's reason"),
 ])
 def test_permission(host, store, sid, answer, behavior, keep, message, desc):
     result, item = run(ask_and_answer(host, store, sid, "Bash", {"command": "grep -r x"}, answer,

@@ -461,6 +461,10 @@ FEATURES: tuple[Feature, ...] = (
                  "reason (Alt+D) or Dismiss (Esc). Enter never answers it, and other sessions' prompts stay in the "
                  "inbox. Its activity line keeps saying what it waits on, and a message sent meanwhile shows as "
                  "queued behind it."),
+    Feature("coordinator-permissions", UNRELEASED, ADVANCED, when="sdk",
+            note="The coordinator asks you other sessions' permission prompts as questions in its inbox, and "
+                 "answers each as your buttons would once you answer it there or say so in chat. It never "
+                 "answers one you haven't, and closes its question when you answer the prompt elsewhere."),
 )
 
 
