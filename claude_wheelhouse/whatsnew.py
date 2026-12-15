@@ -455,6 +455,12 @@ FEATURES: tuple[Feature, ...] = (
     Feature("pr-branches", UNRELEASED, ADVANCED,
             note="A PR shows the branch it merges into and its own, as target <= source, when you hover over it "
                  "(in the PRs pane or the inbox) and in Detail."),
+    Feature("permission-dialog", UNRELEASED, ADVANCED, when="sdk",
+            note="A selected session blocked on a permission prompt shows it in a dialog, once typing pauses: "
+                 "Allow (Alt+Y), Always allow (Alt+W, when Claude Code offers a rule), Deny with an optional "
+                 "reason (Alt+D) or Dismiss (Esc). Enter never answers it, and other sessions' prompts stay in the "
+                 "inbox. Its activity line keeps saying what it waits on, and a message sent meanwhile shows as "
+                 "queued behind it."),
 )
 
 

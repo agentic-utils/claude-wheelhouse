@@ -2483,3 +2483,27 @@ def test_a_running_command_never_makes_its_session_busy(store, sid):
     assert row()["running"] == 0 and not hub_mod.working(row()), "a running command: not busy"
     store.post_item(sid, "task", "work", status="running")
     assert hub_mod.working(row()), "a running task still makes it busy"
+
+
+@pytest.mark.parametrize("post, answered, label, desc", [
+    ("permission", False, "**you · queued behind P1**", "a permission open: queued behind it, not sending"),
+    ("question", False, "**you · queued behind Q1**", "Claude's own question open: queued behind it"),
+    ("permission", True, "**you · sending**", "the permission answered: sending again"),
+    (None, False, "**you · sending**", "nothing waited on: sending"),
+])
+def test_a_message_sent_while_the_turn_waits_on_the_person_is_queued_behind_it(hub, store, tmp_path, post, answered,
+                                                                                 label, desc):
+    """#423: a session blocked on a permission or its own question takes nothing up until
+    that's answered, so a message sent meanwhile says what it's queued behind."""
+    sid = store.create_session(str(tmp_path), name="hosted", runner="sdk")
+    if post == "permission":
+        ref = store.post_item(sid, "permission", "Bash: gh pr merge 531")
+        if answered:
+            store.answer_permission(sid, ref, "allow")
+    elif post == "question":
+        ref = store.post_item(sid, "question", "Format")
+        store.set_answer(sid, ref, store_mod.HOST_QUESTION)
+    store.post_item(sid, "question", "a question of the session's own, never waited on")
+    store.send(sid, "ship it")
+    mine = [md.split("\n\n", 1)[0] for who, md in hub.conversation(sid) if who == "you"]
+    assert mine == [label], desc

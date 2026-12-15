@@ -81,7 +81,7 @@ from .splitter import SlotSplitter, Splitter, fit
 from textual.css.scalar import Unit
 from .tour import LIT as tour_lit, NOTES, PAUSED, ROWS as tour_rows, SHUN as tour_shun, TOPUP, TOUR, Tour, offered, opening
 from .store import (CLOSABLE, DEFAULT_THEN, closable, FROM_COORDINATOR, is_coordinator, DELETED, DISMISSABLE, FINISHED_RANK, PARENTS, RUNNABLE, SETTLED, SETTLED_RANK, SessionGone, Store, db_path, default_runner,
-                    family, inbox_rank, mcp_servers, mode, pinned, runner, spared, stamp, standing)
+                    family, inbox_rank, mcp_servers, mode, pinned, runner, spared, stamp, standing, OFFERS_RULE)
 from .unsent import Unsent
 
 repaint.install()   # a partial update renders and writes only what it changes (#385)
@@ -138,6 +138,9 @@ SLOW_HOLD = 2.0
 # PANE_SLOW_EVERY seconds for each pane and hook
 TICK_WAIT = 0.3
 TICK_HOLD = 2.0
+# the permission dialog (#423) opens only once this long has passed without a key or click, and
+# never while a focused text box holds unsent text: a pause mid-sentence never puts it in the way
+PROMPT_QUIET = 2.0
 PANE_SLOW = 0.020
 PANE_SLOW_EVERY = 60.0
 LAG_EVERY = 300   # ticks (about seconds) between app.log's lines on the loop's lag (LoopLag, #405)
@@ -4784,6 +4787,116 @@ class QuitConfirm(Confirm):
     BINDINGS = [Binding("ctrl+q", "answer(True)", show=False)]   # a modal screen hides the app's Ctrl+Q
 
 
+class PromptButton(Button, can_focus=False):
+    """A permission dialog's button: never focused, so neither Enter nor Space presses it. A
+    click or its Alt key does (PermissionPrompt)."""
+
+
+PROMPT_DENY = ("Why deny? (optional) The session reads this as your reason, so it can try something else. "
+               "Enter or Alt+D denies, Esc goes back.")
+
+
+class PermissionPrompt(Dialog):
+    """The selected session's open permission (#423), the item's title and body, oldest first
+    with its place among those open ("1 of 2"). Opened by WheelhouseApp.offer_permission once
+    typing has paused, and only while its session is selected. Its keys are deliberate ones:
+    Enter and letters never answer it (its buttons take no focus), while a click or Alt+Y
+    (Allow), Alt+W (Always allow, only when Claude Code offered a rule) or Alt+D answer it.
+    Deny first opens a box for an optional reason, which Enter or Alt+D sends; Esc there goes
+    back. Esc, Dismiss or a click outside answers None: hidden until another session is
+    selected. A click on its buttons within GRACE of it opening is ignored, as one outside is:
+    it was aimed at what was there before. A key bound on the screen beneath and not its own
+    (Alt+I, Delete and the like: KEEPS and printable keys stay its own) dismisses it, as Esc
+    does, and acts there (WheelhouseApp.prompt_aside). Answers {"decision", "message"}, None, or GONE when the app takes it away (its
+    session no longer selected, or the item answered elsewhere or withdrawn)."""
+    GONE = "gone"
+    # keys it keeps whatever the screen beneath binds: never passed through to act there
+    KEEPS = frozenset({"enter", "escape", "tab", "shift+tab", "space", "up", "down", "left", "right",
+                       "pageup", "pagedown", "home", "end", "backspace"})
+    BINDINGS = [Binding("alt+y", "decide('allow')", show=False), Binding("alt+w", "decide('always')", show=False),
+                Binding("alt+d", "decide('deny')", show=False)]
+    DEFAULT_CSS = """
+    PermissionPrompt #dialog { width: 90; }
+    PermissionPrompt #prompt-count { color: #05d9e8; }
+    PermissionPrompt #prompt-body { height: auto; max-height: 16; margin: 1 0; }
+    PermissionPrompt #prompt-reason { height: auto; display: none; }
+    PermissionPrompt #prompt-reason Label { width: 1fr; color: #05d9e8; }
+    """
+
+    def __init__(self, sid: str, ref: str, name: str, title: str, body: str, offers_rule: bool,
+                 place: int, count: int):
+        super().__init__()
+        self.sid, self.ref, self.name_, self.title_, self.body = sid, ref, name, title, body
+        self.offers_rule, self.place, self.count = offers_rule, place, count
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Label(f"PERMISSION {self.ref} · {self.name_}", classes="dialog-title", markup=False)
+            yield Label(self.counted(), id="prompt-count", markup=False)
+            yield Label(self.title_, classes="dialog-prompt", markup=False)
+            with VerticalScroll(id="prompt-body"):
+                yield Static(RichMarkdown(self.body or ""))
+            with Vertical(id="prompt-reason"):
+                yield Label(PROMPT_DENY, markup=False)
+                yield Input(id="prompt-reason-text", compact=True)
+            with Horizontal(classes="buttons"):
+                yield PromptButton("Allow  Alt+Y", variant="success", id="prompt-allow")
+                if self.offers_rule:
+                    yield PromptButton("Always allow  Alt+W", variant="primary", id="prompt-always")
+                yield PromptButton("Deny  Alt+D", variant="error", id="prompt-deny")
+                yield PromptButton("Dismiss  Esc", id="prompt-dismiss")
+
+    def counted(self) -> str:
+        return f"{self.place} of {self.count} open on this session"
+
+    def recount(self, place: int, count: int) -> None:
+        """Its place among the session's open permissions, as they change under it."""
+        if (place, count) != (self.place, self.count):
+            self.place, self.count = place, count
+            self.query_one("#prompt-count", Label).update(self.counted())
+
+    def reasoning(self) -> bool:
+        return self.query_one("#prompt-reason").display
+
+    def action_decide(self, decision: str) -> None:
+        """A deliberate answer. Always only when offered; Deny opens the reason first, and
+        once it shows, sends it."""
+        if decision == "always" and not self.offers_rule:
+            self.app.notify("Always allow: Claude Code offered no rule to keep for this one", severity="warning")
+        elif decision != "deny":
+            self.action_answer({"decision": decision, "message": ""})
+        elif self.reasoning():
+            text = self.query_one("#prompt-reason-text", Input).value.strip()
+            self.action_answer({"decision": "deny", "message": emoji.convert(text)})
+        else:
+            self.query_one("#prompt-reason").display = True
+            self.set_focus(self.query_one("#prompt-reason-text", Input))
+
+    def action_cancel(self) -> None:
+        """Esc: back from Deny's reason, else dismissed."""
+        if self.reasoning():
+            self.query_one("#prompt-reason").display = False
+            self.query_one("#prompt-reason-text", Input).value = ""
+            self.set_focus(None)
+            return
+        super().action_cancel()
+
+    @on(Input.Submitted, "#prompt-reason-text")
+    def reason_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self.action_decide("deny")
+
+    @on(Button.Pressed)
+    def pressed(self, event: Button.Pressed) -> None:
+        event.stop()   # never the inbox's own permission buttons' handler
+        if self.now() - self.opened < self.GRACE:   # a click aimed at what was there before it opened
+            return
+        if event.button.id == "prompt-dismiss":
+            self.action_answer(None)
+        else:
+            self.action_decide(event.button.id.removeprefix("prompt-"))
+
+
 class Reading(Dialog):
     """A dialog's place while the daemon is asked what it shows (WheelhouseApp.open_after_read,
     #391): its title and "reading…", put back by the dialog once the read lands. Esc, Enter or
@@ -5800,6 +5913,12 @@ class WheelhouseApp(App):
         self.animating = True   # whether it runs: paused while unfocused with nothing busy (pace)
         self.input_at = -REST   # when the last key, click or pointer move came: the animation rests after it (frame_due)
         self.pressed_at = -TICK_WAIT   # when the last key or click came: the refresh waits after it (tick)
+        # the permission dialog (#423, offer_permission): the refs dismissed while prompts_for has
+        # stayed selected, each open permission's (body, offers_rule) as read, and the read under way
+        self.prompts_for: str | None = None
+        self.prompts_dismissed: set[str] = set()
+        self.prompt_reads: dict[tuple[str, str], tuple[str, bool]] = {}
+        self.prompt_reading: tuple[str, str] | None = None
         self.refreshed_at = self.wall()   # when the tick last refreshed: typing on holds it off at most TICK_HOLD (tick)
         self.tick_owed = None   # the timer of a refresh the tick skipped for input, due once it goes quiet (tick)
         self.pane_slow_said: dict[tuple[str, str], float] = {}   # when each pane's hook was last logged as slow (each_pane)
@@ -6300,6 +6419,8 @@ class WheelhouseApp(App):
             return
         if self.type_to_thread(event):
             return
+        if self.prompt_aside(event):   # the permission dialog steps aside for the key (#423)
+            await self.screen.dismiss(None)
         if not (await self._check_bindings(event.key, priority=True) or await self._check_bindings(event.key)):
             if event.key.startswith("alt+") and isinstance(self.focused, (TextArea, Input)):
                 return   # an Alt key bound elsewhere (a list's): never typed as its letter (#189)
@@ -6598,6 +6719,107 @@ class WheelhouseApp(App):
         self.paint_badge()
         if isinstance(self.screen, (ThreadView, DocView, McpServers)) and self.screen.is_mounted:   # not before its widgets exist
             self.screen.paint()   # an action here (queue, take back) shows at once
+        self.offer_permission()
+
+    # the permission dialog (#423)
+
+    def prompts_selected(self, sid: str | None) -> None:
+        """A session selected (or none): another than the last, and what was dismissed shows
+        again, so switching back to a session blocked on a permission brings its dialog back."""
+        if sid != self.prompts_for:
+            self.prompts_for = sid
+            self.prompts_dismissed.clear()
+
+    def open_permissions(self, sid: str) -> list:
+        """A session's open permission items, oldest first."""
+        return sorted((it for it in self.client.inbox(sid).items if it["session_id"] == sid
+                       and it["kind"] == "permission" and it["status"] == "open"), key=lambda it: it["id"])
+
+    def prompting(self, sid: str | None):
+        """The session's row, if its permissions may show as the dialog: run in the wheelhouse
+        (not a tab, nor handed to a shell tab), with its host running."""
+        s = next((x for x in self.sessions if x["id"] == sid), None) if sid else None
+        return s if s is not None and runner(s) == "sdk" and not s["shell"] and self.running(sid) else None
+
+    def offer_permission(self) -> None:
+        """At each refresh: the dialog shown takes its place among the session's open
+        permissions, or goes once its session isn't selected or its item has closed (answered
+        elsewhere, withdrawn). With none shown, the selected session's oldest open permission
+        not dismissed opens one, once nothing has been pressed for PROMPT_QUIET, no focused box
+        holds unsent text (unsent_in_focus) and nothing else is in front. Its body is read off the UI thread (read_off) first, once."""
+        shown = next((s for s in self.screen_stack if isinstance(s, PermissionPrompt)), None)
+        sid = self.current_session()
+        if shown is not None:
+            refs = [it["ref"] for it in self.open_permissions(shown.sid)] if sid == shown.sid else []
+            if shown.ref in refs and self.prompting(sid):
+                shown.recount(refs.index(shown.ref) + 1, len(refs))
+            elif shown.is_active:
+                shown.dismiss(PermissionPrompt.GONE)
+            return
+        if not self.prompting(sid) or self.screen is not self.screen_stack[0] \
+                or self.wall() - self.pressed_at < PROMPT_QUIET or self.unsent_in_focus() \
+                or any(r.target is not None for r in self.screen.query(DenyReason)):   # denying it in the inbox
+            return
+        items = self.open_permissions(sid)
+        item = next((it for it in items if it["ref"] not in self.prompts_dismissed), None)
+        if item is None:
+            return
+        key = (sid, item["ref"])
+        read = self.prompt_reads.get(key)
+        if read is None:
+            if self.prompt_reading is None:
+                self.prompt_reading = key
+                self.read_off(lambda: self.client.thread(*key), lambda thread: self.prompt_read(key, thread),
+                              lambda e: setattr(self, "prompt_reading", None))
+            return
+        self.prompt_reads = {k: v for k, v in self.prompt_reads.items() if k[0] == sid}   # none kept for the others
+        s = self.prompting(sid)
+        self.push_screen(PermissionPrompt(sid, item["ref"], display_name(s), item["title"], read[0], read[1],
+                                          items.index(item) + 1, len(items)),
+                         lambda answer: self.prompt_answered(key, answer))
+
+    def unsent_in_focus(self) -> bool:
+        """Whether the focused text box (an answer box, the helper's, any one-line box) holds
+        text not yet sent, or the focused doc editor unsaved edits: the person is mid-message,
+        and the dialog waits."""
+        box = self.focused
+        if isinstance(box, DocEditor):
+            return box.edited
+        text = box.text if isinstance(box, TextArea) else box.value if isinstance(box, Input) else ""
+        return bool(text.strip())
+
+    def prompt_aside(self, event: events.Key) -> bool:
+        """A key on the permission dialog that it doesn't keep (PermissionPrompt.KEEPS, a
+        character, or its own binding) but the screen beneath binds (Alt+I to interrupt the
+        stuck session, Delete, ...) with an action it would run (check_action): whether to dismiss
+        it, as Esc does, so the key acts there."""
+        prompt = self.screen
+        if not isinstance(prompt, PermissionPrompt) or len(self.screen_stack) < 2 \
+                or event.key in PermissionPrompt.KEEPS or event.is_printable:
+            return False
+        if any(event.key in bindings.key_to_bindings for _, bindings in prompt._modal_binding_chain):
+            return False   # its own, or its reason box's
+        return any(self._check_action_state(b.action, node)
+                   for node, bindings in self.screen_stack[-2]._binding_chain
+                   for b in bindings.key_to_bindings.get(event.key, ()))
+
+    def prompt_read(self, key: tuple[str, str], thread) -> None:
+        """A permission's body and whether it offers a rule, read: the dialog opens now if
+        it still may (offer_permission checks again)."""
+        self.prompt_reading = None
+        if thread is None:   # gone meanwhile
+            return
+        item = thread[0]
+        self.prompt_reads[key] = (item["body"] or "", item["answer"] == OFFERS_RULE)
+        self.offer_permission()
+
+    def prompt_answered(self, key: tuple[str, str], answer) -> None:
+        """The dialog's answer: through the inbox buttons' own path (deny_or_allow); dismissed,
+        it stays hidden while the session stays selected."""
+        if answer is None:
+            self.prompts_dismissed.add(key[1])
+        elif answer != PermissionPrompt.GONE:
+            self.deny_or_allow(key, answer["decision"], answer["message"])
 
     # since you were away (away.py, #223)
 
@@ -9362,6 +9584,7 @@ class WheelhouseApp(App):
         session list's highlight shows again if none was selected (D20)."""
         self.filter_sid = self.followed = sid
         self.selected = (sid, None)
+        self.prompts_selected(sid)
         self.picked = self.selected   # the person's own: a turn arriving in it moves the tour on (paint_detail)
         self.items_table.show_cursor = True   # hidden by a pick elsewhere (unselect): its row is the conversation's
         self.detail_note = None
@@ -9499,6 +9722,7 @@ class WheelhouseApp(App):
         self.filter_sid = None
         self.session_list.show_cursor = False
         self.sessions_cursor = None
+        self.prompts_selected(None)
         self.paint_session_info()
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:

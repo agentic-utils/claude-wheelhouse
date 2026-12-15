@@ -494,7 +494,8 @@ def _hhmm(at: str) -> str:
 
 
 def blocks(name: str, tab: str | None, recs: list[dict] | None, queued=(), full=None,
-           sending=(), stages=(), older: bool = False, beyond: str | None = None) -> list[tuple[str, str]]:
+           sending=(), stages=(), older: bool = False, beyond: str | None = None,
+           behind: str | None = None) -> list[tuple[str, str]]:
     """The conversation as (who, markdown) blocks, then the person's general messages on
     their way: sent, but not yet taken up by the session, Claude Code holding them (held)
     or the wheelhouse not yet passing them on (sending); then those still queued for it.
@@ -507,7 +508,8 @@ def blocks(name: str, tab: str | None, recs: list[dict] | None, queued=(), full=
     view is scrolled to its top (OLDER, #347). Then a stage from before recs' first record is
     left out with the turns around it: a compaction's lines show with the span they're in.
     beyond: recs are as far back as it's read (MAX_OLDER), with more before them in this file
-    (BEYOND), never read here."""
+    (BEYOND), never read here. behind: the ref of a permission or question the session's turn
+    waits on (#423): the messages on their way are queued behind it, not sending."""
     where = (f"_Tab: **{tab}**. Permission prompts and slash commands need that tab._" if tab else
              "_Runs in the wheelhouse: its permission prompts and questions come to the inbox. "
              "Shell opens it in a terminal tab._")
@@ -537,7 +539,8 @@ def blocks(name: str, tab: str | None, recs: list[dict] | None, queued=(), full=
             shown[body] -= 1
         else:
             on_way.append(body)
-    out += [("you", f"**you · sending**\n\n{hard_breaks(body)}") for body in on_way]
+    way = f"queued behind {behind}" if behind else "sending"
+    out += [("you", f"**you · {way}**\n\n{hard_breaks(body)}") for body in on_way]
     out += [("you", f"**you · queued**\n\n{hard_breaks(body)}") for body in queued]
     return out
 

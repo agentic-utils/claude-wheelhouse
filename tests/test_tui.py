@@ -1897,6 +1897,7 @@ async def test_a_raw_burst_acts_in_the_order_typed(store, tmp_path, monkeypatch,
     an earlier one acts on."""
     from claude_wheelhouse import liveness
     monkeypatch.setattr(liveness, "status", lambda s, waking=False: "live")
+    monkeypatch.setattr(tui.WheelhouseApp, "offer_permission", lambda self: None)   # the inbox's keys, not the dialog's (#423)
     sids = {who: store.create_session(str(tmp_path), name=who, runner="sdk") for who in ("alpha", "bravo")}
     refs = {}
     for name, who, kind, at_time in (("qa", "alpha", "question", "10:03"), ("qb", "bravo", "question", "10:02"),
@@ -7600,6 +7601,9 @@ def keyed(store, tmp_path, monkeypatch):
     a key in BUTTON_KEYS applies."""
     from claude_wheelhouse import liveness
     monkeypatch.setattr(liveness, "status", lambda s, waking=False: "live")
+    # the inbox's own keys: the permission dialog (#423), which a real tick would open over them, is
+    # test_the_permission_dialog_answers_as_the_inbox_does's
+    monkeypatch.setattr(tui.WheelhouseApp, "offer_permission", lambda self: None)
     sid = store.create_session(str(tmp_path), name="hosted", runner="sdk")
     ref = store.post_item(sid, "permission", "Bash: make")
     store.queue(sid, "queued", None)
@@ -11693,3 +11697,217 @@ async def test_a_replaced_daemon_shows_in_the_title(store, replaced, desc):
         app.paint_title()
         await pilot.pause()
         assert app.title_bar.render().plain.strip() == replaced, desc
+
+
+# the permission dialog (#423)
+
+async def prompted(app, pilot, clock, shows: bool = True):
+    """A refresh once input has paused PROMPT_QUIET: the selected session's permission dialog
+    opens (its body read off the UI thread through a daemon, so waited for) or, shows False,
+    doesn't. Its GRACE taken as passed, so a test's click on it counts."""
+    app.pressed_at = app.wall() - tui.PROMPT_QUIET
+    app.tick()
+    for _ in range(40 if shows else 3):
+        await pilot.pause()
+        if isinstance(app.screen, tui.PermissionPrompt):
+            app.screen.opened -= tui.Dialog.GRACE
+            break
+    return app.screen if isinstance(app.screen, tui.PermissionPrompt) else None
+
+
+def prompt_buttons(screen) -> list[str]:
+    return [b.id for b in screen.query(Button)]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("offers, keys, status, decision, message, desc", [
+    (True, ["#prompt-allow"], "allowed", "allow", "", "a click on Allow"),
+    (True, ["alt+y"], "allowed", "allow", "", "Alt+Y allows"),
+    (True, ["#prompt-always"], "allowed", "always", "", "a click on Always allow keeps the rule"),
+    (True, ["alt+w"], "allowed", "always", "", "Alt+W, a rule offered: always"),
+    (False, ["alt+w"], "open", None, None, "Alt+W with no rule offered: nothing, the dialog stays"),
+    (True, ["alt+d", "u", "s", "e", "space", "r", "g", "enter"], "denied", "deny", "use rg",
+     "Deny, a reason, Enter: denied with it"),
+    (True, ["#prompt-deny", "alt+d"], "denied", "deny", "", "Deny twice: a plain deny"),
+    (True, ["alt+d", "escape"], "open", None, None, "Deny then Esc: back, the dialog stays"),
+    (True, ["enter"], "open", None, None, "Enter never answers it"),
+    (True, ["y", "a", "space"], "open", None, None, "nor do letters or Space"),
+])
+@pytest.mark.both
+async def test_the_permission_dialog_answers_as_the_inbox_does(store, tmp_path, live, clock, offers, keys, status,
+                                                               decision, message, desc):
+    """Doug: a session's blocking permission prompt shows in a dialog too, answered there
+    through the inbox buttons' own path. Only a click or a deliberate Alt key answers it."""
+    sid = store.create_session(str(tmp_path), name="hosted", runner="sdk")
+    ref = store.post_permission(sid, "Bash: gh pr merge 531", "```bash\ngh pr merge 531\n```", offers_rule=offers)
+    app = WheelhouseApp(store)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pick(app, pilot, sid)
+        prompt = await prompted(app, pilot, clock)
+        assert prompt is not None, f"{desc}: the dialog opens"
+        assert ("prompt-always" in prompt_buttons(prompt)) == offers, f"{desc}: Always only when a rule is offered"
+        assert str(prompt.query_one("#prompt-count", Label).content).startswith("1 of 1"), desc
+        for key in keys:
+            await (pilot.click(key) if key.startswith("#") else pilot.press(key))
+            await pilot.pause()
+        assert isinstance(app.screen, tui.PermissionPrompt) == (status == "open"), f"{desc}: open until answered"
+        for _ in range(20):   # through a daemon, the answer lands off the UI thread
+            await pilot.pause()
+            if store.item(sid, ref)["status"] == status:
+                break
+    item = store.item(sid, ref)
+    assert item["status"] == status, desc
+    if decision:
+        assert json.loads(item["answer"]) == {"decision": decision, "message": message}, desc
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("steps, shown, desc", [
+    (["select A"], "P1", "A blocked, selected: its dialog"),
+    (["select B"], None, "another session selected: none, not pestered"),
+    (["select B", "select A"], "P1", "switching to a session already blocked shows it"),
+    (["select A", "dismiss"], None, "dismissed: hidden while A stays selected"),
+    (["select A", "dismiss", "select B", "select A"], "P1", "dismissed, away and back: it shows again"),
+    (["select A", "dismiss", "post"], "P2", "a new one raised while selected shows, the first dismissed"),
+    (["select A", "open", "select B"], None, "selection moved away under it: it goes"),
+    (["select A", "typing"], None, "a second's pause in typing: it waits for PROMPT_QUIET"),
+    (["select A", "unsent"], None, "a message half typed in the focused box: it waits for it"),
+    (["select A", "unsent", "cleared"], "P1", "the box emptied: it shows"),
+    (["select A", "unselect"], None, "no session selected: none"),
+])
+@pytest.mark.both
+async def test_the_permission_dialog_shows_only_for_the_selected_session(store, tmp_path, live, clock, steps, shown,
+                                                                         desc):
+    """Doug: the dialog shows only while its session is selected, so in the coordinator he isn't
+    pestered by other sessions' permissions; switching to a blocked session shows it, and
+    Dismiss lasts until another session is selected."""
+    a = store.create_session(str(tmp_path), name="A", runner="sdk")
+    b = store.create_session(str(tmp_path), name="B", runner="sdk")
+    store.post_permission(a, "Bash: gh pr merge 531", "")
+    app = WheelhouseApp(store)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pilot.pause()
+        for step in steps:
+            if step.startswith("select"):
+                await pick(app, pilot, a if step.endswith("A") else b)
+            elif step == "dismiss":
+                assert await prompted(app, pilot, clock) is not None, f"{desc}: open to dismiss"
+                await pilot.press("escape")
+                await pilot.pause()
+            elif step == "post":
+                store.post_permission(a, "Bash: gh pr merge 532", "")
+            elif step == "open":
+                assert await prompted(app, pilot, clock) is not None, f"{desc}: open first"
+            elif step in ("unsent", "cleared"):
+                app.answer.text = "and then we" if step == "unsent" else ""
+                app.answer.focus()
+                await pilot.pause()
+            elif step == "typing":
+                app.pressed_at = app.wall() - 1.0   # past TICK_WAIT, so the refresh runs, but under PROMPT_QUIET
+                app.tick()
+                for _ in range(5):
+                    await pilot.pause()
+                assert not isinstance(app.screen, tui.PermissionPrompt), f"{desc}: not while typing"
+            elif step == "unselect":
+                app.clear_filter()
+                await pilot.pause()
+        if step != "typing":
+            prompt = await prompted(app, pilot, clock, shows=shown is not None)
+            assert (prompt.ref if prompt else None) == shown, desc
+            assert store.item(a, "P1")["status"] == "open", f"{desc}: the item stays in the inbox"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("closed_by, desc", [
+    ("inbox", "P1 answered in the inbox: it drops out, P2 next"),
+    ("withdrawn", "P1 withdrawn by the session: likewise"),
+])
+@pytest.mark.both
+async def test_the_permission_dialog_takes_the_oldest_first(store, tmp_path, live, clock, closed_by, desc):
+    sid = store.create_session(str(tmp_path), name="hosted", runner="sdk")
+    store.post_permission(sid, "Bash: gh pr merge 531", "")
+    store.post_permission(sid, "Bash: gh pr merge 532", "")
+    app = WheelhouseApp(store)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pick(app, pilot, sid)
+        prompt = await prompted(app, pilot, clock)
+        assert prompt.ref == "P1" and str(prompt.query_one("#prompt-count", Label).content).startswith("1 of 2"), desc
+        if closed_by == "inbox":
+            store.answer_permission(sid, "P1", "allow")
+        else:
+            store.answer_permission(sid, "P1", "deny", "cancelled: Claude Code withdrew this")
+        clock.tick(app)
+        for _ in range(20):
+            await pilot.pause()
+            if not isinstance(app.screen, tui.PermissionPrompt):
+                break
+        assert not isinstance(app.screen, tui.PermissionPrompt), f"{desc}: P1's dialog goes"
+        prompt = await prompted(app, pilot, clock)
+        assert prompt.ref == "P2" and str(prompt.query_one("#prompt-count", Label).content).startswith("1 of 1"), desc
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("runner_, running, desc", [
+    ("tab", True, "a tab's session: its prompt is in its tab"),
+    ("sdk", False, "a host not running: nothing waits on it"),
+])
+async def test_no_permission_dialog_without_a_live_host(store, tmp_path, monkeypatch, clock, runner_, running, desc):
+    from claude_wheelhouse import liveness
+    monkeypatch.setattr(liveness, "status", lambda s, waking=False: "live" if running else "dead")
+    sid = store.create_session(str(tmp_path), name="s", runner=runner_)
+    store.post_permission(sid, "Bash: ls", "")
+    app = WheelhouseApp(store)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pick(app, pilot, sid)
+        assert await prompted(app, pilot, clock, shows=False) is None, desc
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("since, status, desc", [
+    (0.0, "open", "a click as it opens was aimed at what was there: ignored"),
+    (tui.Dialog.GRACE, "allowed", "after its grace: Allow"),
+])
+async def test_a_click_as_the_permission_dialog_opens_is_ignored(store, tmp_path, monkeypatch, live, clock, since,
+                                                                 status, desc):
+    """Review: a click aimed at the inbox's Deny that lands as the dialog opens must not hit its Allow."""
+    sid = store.create_session(str(tmp_path), name="hosted", runner="sdk")
+    ref = store.post_permission(sid, "Bash: gh pr merge 531", "")
+    app = WheelhouseApp(store)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pick(app, pilot, sid)
+        prompt = await prompted(app, pilot, clock)
+        monkeypatch.setattr(prompt, "now", lambda: 100.0)   # the dialog's clock held: no wall-clock time
+        prompt.opened = 100.0 - since
+        await pilot.click("#prompt-allow")
+        await pilot.pause()
+        assert isinstance(app.screen, tui.PermissionPrompt) == (status == "open"), desc
+    assert store.item(sid, ref)["status"] == status, desc
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("keys, desc", [
+    (["alt+i"], "Alt+I over the dialog: it steps aside, and the stuck session is interrupted"),
+    (["escape", "alt+i"], "Esc, then Alt+I in the inbox: interrupted"),
+])
+@pytest.mark.both
+async def test_the_permission_dialog_steps_aside_for_the_apps_keys(store, tmp_path, live, clock, keys, desc):
+    """Review: the dialog hides the app's keys, and interrupting a stuck session is the likely
+    move. A key the screen beneath binds dismisses it, as Esc does, and acts there; dismissed,
+    it stays away while the session stays selected."""
+    sid = store.create_session(str(tmp_path), name="hosted", runner="sdk")
+    ref = store.post_permission(sid, "Bash: gh pr merge 531", "")
+    app = WheelhouseApp(store)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pick(app, pilot, sid)
+        assert await prompted(app, pilot, clock) is not None, f"{desc}: open"
+        for key in keys:
+            await pilot.press(key)
+            await pilot.pause()
+        assert not isinstance(app.screen, tui.PermissionPrompt), f"{desc}: the dialog gone"
+        for _ in range(20):   # through a daemon, the command lands off the UI thread
+            await pilot.pause()
+            if store.session(sid)["host_command"]:
+                break
+        assert store.session(sid)["host_command"] == "interrupt", desc
+        assert await prompted(app, pilot, clock, shows=False) is None, f"{desc}: it stays away while selected"
+    assert store.item(sid, ref)["status"] == "open", f"{desc}: the permission still waits in the inbox"

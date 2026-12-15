@@ -3114,3 +3114,41 @@ def test_split_note_is_settled_and_dismissable(host, store, sid):
                                   "workaround", "trick", "evade", "disguise", "hide"])
 def test_split_ask_only_asks_to_split(word):
     assert word not in host_mod.SPLIT_ASK.lower(), f"the message must not suggest getting round anything: {word!r}"
+
+
+@pytest.mark.parametrize("name, inp, then, desc", [
+    ("Bash", {"command": "gh pr merge 531"}, "turn", "a message sent while a permission waits: still waiting on it"),
+    ("AskUserQuestion", ONE, "turn", "a message sent while a question waits: still waiting on it"),
+    ("Bash", {"command": "gh pr merge 531"}, "stream", "the stream's thinking while a permission waits"),
+])
+def test_the_activity_line_names_what_the_turn_waits_on(host, store, sid, name, inp, then, desc):
+    """#423: a turn sent, or a message streamed, while a call waits on the person never
+    writes thinking over `waiting on <ref>`: the session list keeps saying what it's stuck behind."""
+    async def go():
+        task = asyncio.create_task(host.can_use_tool(name, inp, ctx()))
+        item = await until_open(store, sid)
+        await (host.turn("and another thing", refs={}) if then == "turn" else asyncio.sleep(0))
+        if then == "stream":
+            host.show("thinking")
+        line = store.session(sid)["activity"]
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return item["ref"], line
+    ref, line = run(go())
+    assert line == f"waiting on {ref}", desc
+
+
+@pytest.mark.parametrize("suggestions, answer, desc", [
+    (["rule"], store_mod.OFFERS_RULE, "Claude Code offered a rule: the item says so, for Always"),
+    ([], None, "none offered: no Always to give"),
+])
+def test_a_permission_says_whether_it_offers_a_rule(host, store, sid, suggestions, answer, desc):
+    async def go():
+        task = asyncio.create_task(host.can_use_tool("Bash", {"command": "ls"}, ctx(suggestions=suggestions)))
+        item = await until_open(store, sid)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return item
+    assert run(go())["answer"] == answer, desc

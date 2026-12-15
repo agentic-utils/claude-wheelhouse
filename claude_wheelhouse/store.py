@@ -232,6 +232,9 @@ ORIGIN_WORDS = {"person": "you (Compact)", "model": "the session (request_compac
 NOTES_WAIT = '{"from": "compaction wait"}'
 # an item's answer column marks a question the host asked for Claude Code's AskUserQuestion
 HOST_QUESTION = '{"from": "AskUserQuestion"}'
+# and an open permission item for which Claude Code offered a rule to keep (Always, #423): the
+# answer replaces it. One posted by older code has none, so its dialog offers no Always
+OFFERS_RULE = '{"from": "can_use_tool", "always": true}'
 COMPACT_QUESTION_DONE = '{"from": "context nudge", "done": true}'
 # an item's answer column marks the host's question about an MCP server that needs signing in
 # or has failed (#179, .plan/mcp-reauth.md): the person's replies on it are the host's, never a turn
@@ -1773,6 +1776,16 @@ class Store:
             self._require(db, sid)
             return self._insert_item(db, sid, kind, title, body, status, pinned)
 
+    def post_permission(self, sid: str, title: str, body: str, offers_rule: bool = False) -> str:
+        """A permission item the host's can_use_tool waits on, marked (OFFERS_RULE) in the same
+        transaction when Claude Code offered a rule to keep, so a reader never sees it unmarked."""
+        with self.tx() as db:
+            self._require(db, sid)
+            ref = self._insert_item(db, sid, "permission", title, body, INITIAL_STATUS["permission"])
+            if offers_rule:
+                db.execute("UPDATE items SET answer = ? WHERE session_id = ? AND ref = ?", (OFFERS_RULE, sid, ref))
+            return ref
+
     def post_command(self, sid: str, command: str, why: str, want_output: bool = False) -> tuple[str, bool]:
         """A command the session asks the person to run (#257): why its title, the command its
         body, both checked (quickshell.check_command, check_why). The same command posted
@@ -2664,6 +2677,13 @@ class Store:
         row = ref and db.execute("SELECT kind, status, answer FROM items WHERE session_id = ? AND ref = ?",
                                  (sid, ref)).fetchone()
         return bool(row) and row["status"] == "open" and (row["kind"] == "permission" or row["answer"] == HOST_QUESTION)
+
+    def blocked_on(self, sid: str) -> str | None:
+        """The oldest open call the session's turn waits on (waited_on), by ref, if any: what a
+        message sent meanwhile is queued behind (#423)."""
+        row = self._one("SELECT ref FROM items WHERE session_id = ? AND status = 'open' "
+                        "AND (kind = 'permission' OR answer = ?) ORDER BY id LIMIT 1", (sid, HOST_QUESTION))
+        return row["ref"] if row else None
 
     def waits_on(self, sid: str, ref: str | None) -> bool:
         """Whether ref is an open call the session's turn waits on (waited_on)."""
