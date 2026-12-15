@@ -35,7 +35,7 @@ from . import adopt, api, away, quickshell, compactor, features, fingerprint, fo
 from .docroots import DOC_CAP
 from .host import (KEEPALIVE_AFTER, KEEPALIVE_TOKENS, MCP_CONNECTOR, MCP_DOS, keepalive_body,
                    waits_on_person)
-from .store import (COMPACT_QUESTION, COORDINATOR, COORDINATOR_NAME, is_coordinator, CYCLE_HELD, NOTES_WAIT, Refused, Busy, REQUESTS, wheelhouse_item, COMPACT_TIMEOUT, OP_DOING, PARK_WITHIN, STARTING_WITHIN, HANDOVER_WITHIN, DISMISSABLE, compacting_now, operating, op_overdue, PRS_SINCE, STATUSES, SessionGone, requested_expired, Store, can_queue,
+from .store import (COMPACT_QUESTION, COORDINATOR, COORDINATOR_NAME, OFFERS_RULE, is_coordinator, CYCLE_HELD, NOTES_WAIT, Refused, Busy, REQUESTS, wheelhouse_item, COMPACT_TIMEOUT, OP_DOING, PARK_WITHIN, STARTING_WITHIN, HANDOVER_WITHIN, DISMISSABLE, compacting_now, operating, op_overdue, PRS_SINCE, STATUSES, SessionGone, requested_expired, Store, can_queue,
                     PROTOCOL_VERSION, mcp_behind, mcp_servers, mode, needs_relaunch, now as store_now, runner, standing)
 
 RUNNING = ("live", "stalled", "starting")
@@ -457,6 +457,50 @@ def digest_text(since: str, rows: list) -> str:
     return f"Activity since {since[11:16]}Z:\n" + "\n".join(lines)
 
 
+PERMISSION_SETTLE = 2.0     # seconds a burst of permission prompts has to go quiet before the coordinator is told
+PERMISSION_HOLD_MAX = 10.0  # seconds a prompt waits at most for its burst to settle
+
+
+@dataclass
+class Proxy:
+    """The coordinator told of other sessions' permission prompts (#423, Hub.tell_permissions):
+    for which coordinator, each prompt told it and still open, by (session, ref), and each change
+    not yet told (a prompt raised, or one told answered elsewhere), with when the hub first saw it."""
+    sid: str
+    told: dict = field(default_factory=dict)      # (session, ref): its session's name and ref, as told
+    pending: dict = field(default_factory=dict)   # (session, ref): epoch seconds first seen
+
+
+def permission_label(r) -> str:
+    """A permission prompt's session name and ref, as the coordinator is told them."""
+    return f"{r['session_name'] or r['session_id'][:8]} {r['ref']}"
+
+
+def permission_line(r) -> str:
+    """One permission prompt as the coordinator is told it: its session's name, ref and tool call,
+    and whether Claude Code offered a rule to keep (Always)."""
+    return permission_label(r) + f": {r['title']}" + (" (always offered)" if r["answer"] == OFFERS_RULE else "")
+
+
+def answered_by(item) -> str | None:
+    """Who answered a permission item for the person (store.answer_permission's by), if anyone did."""
+    try:
+        answer = json.loads(item["answer"] or "{}")
+    except ValueError:
+        return None
+    return answer.get("by") if isinstance(answer, dict) else None
+
+
+def permissions_text(raised: list[str], settled: list[str]) -> str:
+    """What tell_permissions says, without the [wheelhouse] mark."""
+    parts = []
+    if raised:
+        parts.append("Permission prompts waiting on the person (read_item gives the full call):\n" + "\n".join(raised))
+    if settled:
+        parts.append("Answered elsewhere or withdrawn, so close your question on each:\n" + "\n".join(settled))
+    return "\n\n".join(parts)
+
+
 def context_mark(tokens: int) -> int:
     """The highest context threshold (CONTEXT_FIRST, then each CONTEXT_STEP) tokens has reached; 0 below the first."""
     return 0 if tokens < CONTEXT_FIRST else CONTEXT_FIRST + (tokens - CONTEXT_FIRST) // CONTEXT_STEP * CONTEXT_STEP
@@ -574,6 +618,7 @@ class Hub:
         self.keepalive_for = features.keepalive_hours() * 3600   # seconds; 0: no keepalive
         self.digest_every = features.coordinator_every() * 60   # seconds; 0: no digests (#413)
         self.digest: Digest | None = None
+        self.proxy: Proxy | None = None   # the coordinator's permission prompts (#423)
         # the context threshold each session was last told of (tell_context), and its newest
         # compaction then, by session: seeded at first sight, so a restart never tells a big
         # session what it was already past
@@ -2018,8 +2063,8 @@ class Hub:
         if at < self.digest.due or s["parked"] or self.statuses.get(s["id"]) not in ("live", "stalled") or operating(s):
             return
         until = store_now()
-        try:
-            rows = self.store.changed_between(self.digest.since, until, s["id"])
+        try:   # never a permission: tell_permissions tells each at once
+            rows = [r for r in self.store.changed_between(self.digest.since, until, s["id"]) if r["kind"] != "permission"]
             if rows:
                 self.store.notice(s["id"], digest_text(self.digest.since, rows))
         except (SessionGone, sqlite3.OperationalError):   # forgotten meanwhile, or a locked database: next tick
@@ -2027,6 +2072,52 @@ class Hub:
         self.digest.due = at + self.digest_every
         if rows:
             self.digest.since = until
+
+    def tell_permissions(self, at: float | None = None) -> None:
+        """The coordinator told of other sessions' permission prompts (#423), so it can ask the
+        person in its own inbox and answer with answer_permission: each prompt once, as it is
+        raised, and each told one once it is answered elsewhere or withdrawn, so it closes its
+        question (never one it answered itself, store.answer_permission's by). A burst goes as
+        one notice, once no change has come for PERMISSION_SETTLE seconds (at most
+        PERMISSION_HOLD_MAX after the first); one answered before it goes is never told. Only to
+        a live coordinator on this protocol or newer (an older one has no answer_permission),
+        not parked or mid-operation: until it is, the changes wait. Never its own prompts, which
+        the person answers as any session's. A hub's start tells every prompt open then."""
+        at = time.time() if at is None else at
+        s = next((s for s in self.sessions if is_coordinator(s)), None)
+        if s is None:
+            self.proxy = None
+            return
+        if self.proxy is None or self.proxy.sid != s["id"]:
+            self.proxy = Proxy(s["id"])
+        proxy = self.proxy
+        try:
+            waiting = {(r["session_id"], r["ref"]): r for r in self.store.waiting_permissions(s["id"])}
+        except sqlite3.OperationalError:   # a locked database: next tick
+            return
+        for key in waiting.keys() ^ proxy.told.keys():   # raised since, or told and answered since
+            proxy.pending.setdefault(key, at)
+        for key in [k for k in proxy.pending if k not in waiting and k not in proxy.told]:
+            del proxy.pending[key]   # answered before it was told: never told
+        if (not proxy.pending or s["parked"] or self.statuses.get(s["id"]) not in ("live", "stalled")
+                or operating(s) or needs_relaunch(s)):
+            return
+        if at - max(proxy.pending.values()) < PERMISSION_SETTLE and at - min(proxy.pending.values()) < PERMISSION_HOLD_MAX:
+            return
+        raised = sorted((waiting[k] for k in proxy.pending if k in waiting), key=lambda r: r["id"])
+        gone = sorted(k for k in proxy.pending if k not in waiting)
+        try:
+            settled = [(key, self.store.item(*key)) for key in gone]
+            settled = [f"{proxy.told[key]} ({item['status'] if item else 'gone'})" for key, item in settled
+                       if item is None or answered_by(item) != COORDINATOR]   # its own answer: nothing to tell
+            if raised or settled:
+                self.store.notice(s["id"], permissions_text([permission_line(r) for r in raised], settled))
+        except (SessionGone, sqlite3.OperationalError):   # forgotten meanwhile, or a locked database: next tick
+            return
+        proxy.told.update({(r["session_id"], r["ref"]): permission_label(r) for r in raised})
+        for key in gone:
+            del proxy.told[key]
+        proxy.pending.clear()
 
     def tell_context(self) -> None:
         """Each session told its context size (context_notice) as it passes CONTEXT_FIRST and

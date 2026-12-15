@@ -120,7 +120,11 @@ the designs. Read the matching `.plan/` doc before changing a feature it covers.
   share the Send button's, Stop & Forget's and Park's code (`hub.send_queue`, `hub.force`, `Store.request`;
   the last two through `mcp_server.act_on` and `targets`), `close_session` and `park_sessions` only with
   the id of the person's own message asking for it, which `host.format_turn` shows the coordinator. `Hub.digest_coordinator` sends it the activity digest
-  (`features.coordinator_every`, `COORDINATOR_EVERY`).
+  (`features.coordinator_every`, `COORDINATOR_EVERY`). It proxies other sessions' permission prompts (#423):
+  `Hub.tell_permissions`, on the daemon's tick, tells it of each as it is raised (a burst as one notice,
+  `PERMISSION_SETTLE`; one answered first never told) and of each told one answered elsewhere; it asks the
+  person as a question of its own, and `answer_permission` answers as the inbox's buttons do
+  (`Store.answer_permission`, `by` `store.COORDINATOR`), only with the id of the person's own message.
 - `monitor.py` and `plugin/`: the tab session's plugin monitor and `/wheelhouse` skill.
 - `adopt.py`: adopting a session the wheelhouse didn't launch.
 - `fork.py`: forking a session (`Hub.fork`): its transcript copied by the Agent SDK's

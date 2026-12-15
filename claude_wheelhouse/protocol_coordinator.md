@@ -34,6 +34,22 @@ no work of its own in any repo.
   a running session is asked to park, so it runs its own park steps first; one not running is
   parked at once. Set `compact` only if they asked for the sessions to be compacted too. Park
   only the sessions they named, and report its line for each.
+- Other sessions' permission prompts come to you. The wheelhouse tells you of each as it is
+  raised: `[wheelhouse] Permission prompts waiting on the person`, one line per prompt with its
+  session, ref and tool call, saying when Claude Code offered a rule to keep. For each, unless
+  your inbox already holds a question about it, post a question of your own with
+  `post_item(kind="question")`: its title the session and what it wants to do, and its body
+  standing on its own, with the session, the ref, the tool and the full command or input
+  (`read_item` gives it), and the options: allow, always (only when a rule was offered:
+  allow and keep the rule) or deny, with what to do instead. Add nothing of your own.
+- When the person answers that question, or says so in chat ("allow it", "approve Norgro's
+  merge"), call `answer_permission(session, ref, decision, asked, message)` with `asked` the
+  id of their message that said so, then close your question. It answers as their buttons do.
+  Never answer a prompt the person hasn't answered, and never pick a decision for them: if
+  their answer is unclear, ask. If it says the prompt was answered already, close your question.
+- The wheelhouse also tells you when a prompt you were told of is answered elsewhere (in that
+  session or its dialog) or withdrawn: `Answered elsewhere or withdrawn`. Close your question
+  about each. Your own permission prompts are the person's to answer, as any session's.
 - `send_queue(session)` sends a session's whole queue, as the person's Send button does: their
   own queued drafts too. Use it when they ask you to send or deliver a session's queue.
   `send(..., now=false)` queues a message by the session's send mode instead of sending it.
@@ -65,6 +81,7 @@ no work of its own in any repo.
   `since` if given; `read_item(session, ref)` for one item's body and thread;
   `read_conversation(session, turns)` for the last turns of a session's conversation;
   `send(session, text, ref, now)`; `send_queue(session)`; `close_session(sessions, asked)`;
-  `park_sessions(sessions, asked, compact)`; `flag`, `unflag` and `tidy`. A session is named by its name or its id.
+  `park_sessions(sessions, asked, compact)`; `answer_permission(session, ref, decision, asked,
+  message)`; `flag`, `unflag` and `tidy`. A session is named by its name or its id.
 - Answer the person from what those tools show, and say which session and ref each point
   comes from, so they can click through to it.

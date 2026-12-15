@@ -146,7 +146,10 @@ DECISION_FIELDS = (("why", "Why"),)
 # send's now, message ids in its turns, and the protocol's rules on acting for the person.
 # 36: the coordinator parks sessions the person names (#420): park_sessions, and the protocol rule
 # to use it. An older coordinator asks each session to park itself.
-PROTOCOL_VERSION = 36
+# 37: the coordinator proxies other sessions' permission prompts (#423): it is told of each at once,
+# asks the person as a question of its own and answers with answer_permission. An older one has no
+# such tool, so the hub tells only a coordinator on this version or newer.
+PROTOCOL_VERSION = 37
 # the least time between two compactions a session asks for itself (request_compact), so a
 # confused one can't loop: seconds since its last accepted request
 MODEL_COMPACT_GAP = 30 * 60
@@ -235,6 +238,7 @@ HOST_QUESTION = '{"from": "AskUserQuestion"}'
 # and an open permission item for which Claude Code offered a rule to keep (Always, #423): the
 # answer replaces it. One posted by older code has none, so its dialog offers no Always
 OFFERS_RULE = '{"from": "can_use_tool", "always": true}'
+PERMISSION_DECISIONS = ("allow", "always", "deny")   # a permission item's answers (answer_permission)
 COMPACT_QUESTION_DONE = '{"from": "context nudge", "done": true}'
 # an item's answer column marks the host's question about an MCP server that needs signing in
 # or has failed (#179, .plan/mcp-reauth.md): the person's replies on it are the host's, never a turn
@@ -2240,6 +2244,12 @@ class Store:
                                    "(SELECT item_ref FROM agent_items WHERE session_id = ? AND agent_id = ?)",
                                    (sid, last, sid, agent_id)).rowcount)
 
+    def waiting_permissions(self, but: str) -> list[sqlite3.Row]:
+        """Every open permission item of every session but one (the coordinator's), oldest first,
+        with its session's name: the prompts the coordinator is told of (#423, Hub.tell_permissions)."""
+        return self._all("SELECT i.*, s.name AS session_name FROM items i JOIN sessions s ON s.id = i.session_id "
+                         "WHERE i.kind = 'permission' AND i.status = 'open' AND i.session_id != ? ORDER BY i.id", (but,))
+
     def open_permissions(self, sid: str) -> list[str]:
         """The bodies of the session's open permission items: the tool calls its host waits on
         the person to approve (host.permission_body)."""
@@ -2468,17 +2478,19 @@ class Store:
                 and ((r["kind"] == "task" and r["status"] not in SETTLED["task"])
                      or (r["kind"] == "question" and r["status"] == "open"))]
 
-    def answer_permission(self, sid: str, ref: str, decision: str, message: str = "") -> None:
+    def answer_permission(self, sid: str, ref: str, decision: str, message: str = "", by: str | None = None) -> None:
         """The person's answer to a permission item: allow, always (allow, and keep the rule
-        Claude suggested) or deny (with what to do instead, optionally)."""
-        if decision not in ("allow", "always", "deny"):
+        Claude suggested) or deny (with what to do instead, optionally). by: COORDINATOR when the
+        coordinator gave it for them (#423), so it isn't told the prompt was answered elsewhere."""
+        if decision not in PERMISSION_DECISIONS:
             raise ValueError(f"decision must be allow, always or deny, not {decision!r}")
+        answer = {"decision": decision, "message": message} | ({"by": by} if by else {})
         with self.tx() as db:
             self._require(db, sid)
             done = db.execute("UPDATE items SET status = ?, answer = ?, updated_at = ? WHERE session_id = ? "
                               "AND ref = ? AND kind = 'permission' AND status = 'open'",
                               ("denied" if decision == "deny" else "allowed",
-                               json.dumps({"decision": decision, "message": message}), now(), sid, ref)).rowcount
+                               json.dumps(answer), now(), sid, ref)).rowcount
         if not done:
             raise KeyError(f"no open permission {ref} in this session")
 

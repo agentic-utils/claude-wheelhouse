@@ -613,6 +613,7 @@ class Daemon:
         hub.read_contexts()
         hub.keep_warm()
         hub.digest_coordinator()
+        hub.tell_permissions()
         hub.tell_context()
         hub.watch_agents()
         hub.fetch_usage()

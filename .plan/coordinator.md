@@ -27,6 +27,7 @@ These MCP tools are new, and only a coordinator session gets them:
 | `send_queue(session)` | Send a session's whole queue, as Doug's Send button does (`hub.send_queue`) |
 | `close_session(sessions, asked)` | Close sessions Doug asked it to close, as his Stop & Forget does: a running one is asked, so it runs its own session-end steps; one not running is forgotten at once (`hub.force`). `asked` is the id of Doug's own message asking for it, which the coordinator's turns show as `(message N)` |
 | `park_sessions(sessions, asked, compact)` | Park sessions Doug asked it to park, as his Park does, under the same rules as `close_session` (#420): a running one is asked, so it runs its own park steps (compacting after only if `compact`, never in a tab); one not running is parked at once; one parked already is left |
+| `answer_permission(session, ref, decision, asked, message)` | Answer another session's permission prompt as Doug's Allow, Always allow or Deny does (#423), once he has said which. `asked` is the id of his own message, as for `close_session`, so the coordinator can never allow anything on its own. `always` only when Claude Code offered a rule; refused unless the item is that session's open permission |
 
 A coordinator's `send` arrives as `[wheelhouse] from coordinator for doug on REF:`, so the receiving session can tell it from Doug typing. The coordinator's protocol says it sends only what Doug asked it to send.
 
@@ -42,6 +43,16 @@ Keeping the inbox lean is one of the coordinator's main jobs. Sessions post many
 ## Waking it up
 
 The coordinator would cost a fortune if every item write in every session gave it a turn. Instead the daemon sends it a digest turn: `[wheelhouse] Activity since 11:20Z:` followed by one line per new or changed item in other sessions. A digest goes at most every 5 minutes, and only when something changed. `WHEELHOUSE_COORDINATOR_EVERY` (or `COORDINATOR_EVERY=` in `.env`) overrides the 5 minutes, and 0 turns digests off. A digest leaves out items closed, dismissed or deleted, so a tidy or a Delete costs no digest. It lists at most 40 items, then says how many more. None goes while the coordinator is parked, dead or mid-operation (a compaction included): what changed waits for the next. The window starts when the daemon first sees the coordinator, so a restart tells nothing from before it. Doug's own messages to it wake it at once, as for any session.
+
+## Proxying permission prompts
+
+Doug answers other sessions' permission prompts in the coordinator's inbox as questions, not as dialogs that pop up over his work (#423).
+
+- **Told at once.** The daemon tells the coordinator of each prompt any other session raises, without waiting for the digest: `[wheelhouse] Permission prompts waiting on the person`, one line per prompt with its session, ref and tool call, and whether Claude Code offered a rule. A burst goes as one notice, once no new prompt has come for 2 seconds (at most 10 seconds after the first). A prompt answered before it is told is never told. The digest leaves permissions out.
+- **Asked as a question.** The coordinator posts each as a question of its own: the session, the tool and the full call, standing on its own, with the options allow, always (only when offered) and deny.
+- **Answered by Doug.** When he answers that question, or says so in chat ("approve Norgro's merge"), the coordinator calls `answer_permission` with his message's id. It writes the same answer the inbox's buttons do (`Store.answer_permission`), marked as the coordinator's, so the session's host picks it up as usual.
+- **Answered elsewhere.** When Doug answers one in its own session or dialog, or Claude Code withdraws it, the coordinator is told (`Answered elsewhere or withdrawn`) and closes its question. Never for one it answered itself.
+- **Not told.** The coordinator's own prompts, which Doug answers as any session's. Nothing goes while it is parked, dead, mid-operation or on older code without the tool: the changes wait. A daemon restart tells every prompt still open again, and the coordinator skips any it already asked about.
 
 ## Never owning PRs
 
@@ -60,4 +71,5 @@ GitHub issue first, then two stacked PRs:
 - A focus field or focus UI.
 - Several coordinators, or one per project.
 - The coordinator starting, parking or ending sessions itself.
+- The coordinator answering a permission prompt without Doug's word.
 - Rolling up decisions (D items). They are only flagged if the coordinator thinks Doug should see one.

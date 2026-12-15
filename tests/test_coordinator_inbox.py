@@ -322,3 +322,87 @@ def test_digest_lists_at_most_its_lines(store, sid, coord, digests):
     hub.digest_coordinator(at=300)
     lines = notices()[0].splitlines()
     assert len(lines) == DIGEST_LINES + 2 and lines[-1].startswith("... and 3 more: list_all_items("), lines[-1]
+
+
+# permission prompts told to the coordinator (#423)
+
+@pytest.fixture
+def proxy(store, sid, coord, digests):
+    """digests' hub, its coordinator on this protocol: (hub, its notices)."""
+    store.db.execute("UPDATE sessions SET code_version = ? WHERE id = ?", (PROTOCOL_VERSION, coord))
+    hub, notices, _ = digests
+    hub.sessions = store.sessions()
+    return hub, notices
+
+
+RAISED = "Permission prompts waiting on the person (read_item gives the full call):"
+SETTLED = "Answered elsewhere or withdrawn, so close your question on each:"
+
+
+def test_permissions_told_as_a_burst_then_answered_elsewhere(store, sid, coord, proxy):
+    hub, notices = proxy
+    store.post_permission(sid, "Bash: rm -rf build", "body")
+    hub.tell_permissions(at=0)
+    store.post_permission(sid, "Bash: make", "body", offers_rule=True)
+    hub.tell_permissions(at=1)
+    hub.tell_permissions(at=2.5)
+    assert notices() == [], "a burst still arriving: held"
+    hub.tell_permissions(at=3)
+    assert notices() == [f"{RAISED}\ndemo P1: Bash: rm -rf build\ndemo P2: Bash: make (always offered)"]
+    hub.tell_permissions(at=10)
+    assert len(notices()) == 1, "each told once"
+    store.answer_permission(sid, "P1", "allow")                    # the person's own button
+    store.answer_permission(sid, "P2", "deny", by=COORDINATOR)     # the coordinator's answer_permission
+    hub.tell_permissions(at=11)
+    hub.tell_permissions(at=13)
+    assert notices()[1:] == [f"{SETTLED}\ndemo P1 (allowed)"], "its own answer never told back"
+    hub.tell_permissions(at=20)
+    assert len(notices()) == 2, "nothing more"
+
+
+def test_a_prompt_answered_before_it_is_told_is_never_told(store, sid, coord, proxy):
+    hub, notices = proxy
+    store.post_permission(sid, "Bash: ls", "body")
+    hub.tell_permissions(at=0)
+    store.answer_permission(sid, "P1", "allow")
+    hub.tell_permissions(at=5)
+    assert notices() == []
+
+
+def test_a_steady_stream_is_told_within_the_hold(store, sid, coord, proxy):
+    hub, notices = proxy
+    for t in range(11):
+        store.post_permission(sid, f"Bash: step {t}", "body")
+        hub.tell_permissions(at=t)
+    assert len(notices()) == 1 and notices()[0].count("\ndemo P") == 11, notices()
+
+
+@pytest.mark.parametrize("change, desc", [
+    (lambda s, hub, c: s.set_parked(c, True), "parked"),
+    (lambda s, hub, c: hub.statuses.update({c: "dead"}), "dead"),
+    (lambda s, hub, c: s.db.execute("UPDATE sessions SET compaction = 'compacting' WHERE id = ?", (c,)), "compacting"),
+    (lambda s, hub, c: s.db.execute("UPDATE sessions SET code_version = ? WHERE id = ?", (PROTOCOL_VERSION - 1, c)),
+     "older code: it has no answer_permission"),
+    (lambda s, hub, c: s.post_permission(c, "Bash: ls", "body") and None, "its own prompt, answered as any session's"),
+])
+def test_permissions_not_told(store, sid, coord, proxy, change, desc):
+    hub, notices = proxy
+    if "own" not in desc:
+        store.post_permission(sid, "Bash: ls", "body")
+    change(store, hub, coord)
+    hub.sessions = store.sessions()
+    hub.tell_permissions(at=0)
+    hub.tell_permissions(at=5)
+    assert notices() == [], desc
+
+
+def test_the_digest_leaves_permissions_to_tell_permissions(store, sid, coord, digests):
+    hub, notices, clock = digests
+    hub.digest_coordinator(at=0)
+    store.post_item(sid, "task", "build it")
+    store.post_permission(sid, "Bash: ls", "body")
+    at_minute(store, sid, "T1", 1)
+    at_minute(store, sid, "P1", 1)
+    clock["now"] = "2026-12-12T11:05:00+00:00"
+    hub.digest_coordinator(at=300)
+    assert notices() == ["Activity since 11:00Z:\ndemo T1 task [todo] build it"], notices()
