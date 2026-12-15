@@ -11702,12 +11702,15 @@ async def test_a_replaced_daemon_shows_in_the_title(store, replaced, desc):
 # the permission dialog (#423)
 
 async def prompted(app, pilot, clock, shows: bool = True):
-    """A refresh once typing has paused: the selected session's permission dialog opens (its
-    body read off the UI thread through a daemon, so waited for) or, shows False, doesn't."""
-    clock.tick(app)
+    """A refresh once input has paused PROMPT_QUIET: the selected session's permission dialog
+    opens (its body read off the UI thread through a daemon, so waited for) or, shows False,
+    doesn't. Its GRACE taken as passed, so a test's click on it counts."""
+    app.pressed_at = app.wall() - tui.PROMPT_QUIET
+    app.tick()
     for _ in range(40 if shows else 3):
         await pilot.pause()
         if isinstance(app.screen, tui.PermissionPrompt):
+            app.screen.opened -= tui.Dialog.GRACE
             break
     return app.screen if isinstance(app.screen, tui.PermissionPrompt) else None
 
@@ -11767,7 +11770,9 @@ async def test_the_permission_dialog_answers_as_the_inbox_does(store, tmp_path, 
     (["select A", "dismiss", "select B", "select A"], "P1", "dismissed, away and back: it shows again"),
     (["select A", "dismiss", "post"], "P2", "a new one raised while selected shows, the first dismissed"),
     (["select A", "open", "select B"], None, "selection moved away under it: it goes"),
-    (["select A", "typing"], None, "typing on: it waits for a pause"),
+    (["select A", "typing"], None, "a second's pause in typing: it waits for PROMPT_QUIET"),
+    (["select A", "unsent"], None, "a message half typed in the focused box: it waits for it"),
+    (["select A", "unsent", "cleared"], "P1", "the box emptied: it shows"),
     (["select A", "unselect"], None, "no session selected: none"),
 ])
 @pytest.mark.both
@@ -11793,8 +11798,12 @@ async def test_the_permission_dialog_shows_only_for_the_selected_session(store, 
                 store.post_permission(a, "Bash: gh pr merge 532", "")
             elif step == "open":
                 assert await prompted(app, pilot, clock) is not None, f"{desc}: open first"
+            elif step in ("unsent", "cleared"):
+                app.answer.text = "and then we" if step == "unsent" else ""
+                app.answer.focus()
+                await pilot.pause()
             elif step == "typing":
-                app.pressed_at, app.refreshed_at = app.wall(), app.wall() - tui.TICK_HOLD   # a key just now; the refresh due anyway
+                app.pressed_at = app.wall() - 1.0   # past TICK_WAIT, so the refresh runs, but under PROMPT_QUIET
                 app.tick()
                 for _ in range(5):
                     await pilot.pause()
@@ -11851,3 +11860,52 @@ async def test_no_permission_dialog_without_a_live_host(store, tmp_path, monkeyp
     async with app.run_test(size=(180, 40)) as pilot:
         await pick(app, pilot, sid)
         assert await prompted(app, pilot, clock, shows=False) is None, desc
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("since, status, desc", [
+    (0.0, "open", "a click as it opens was aimed at what was there: ignored"),
+    (tui.Dialog.GRACE, "allowed", "after its grace: Allow"),
+])
+async def test_a_click_as_the_permission_dialog_opens_is_ignored(store, tmp_path, live, clock, since, status, desc):
+    """Review: a click aimed at the inbox's Deny that lands as the dialog opens must not hit its Allow."""
+    sid = store.create_session(str(tmp_path), name="hosted", runner="sdk")
+    ref = store.post_permission(sid, "Bash: gh pr merge 531", "")
+    app = WheelhouseApp(store)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pick(app, pilot, sid)
+        prompt = await prompted(app, pilot, clock)
+        prompt.opened = prompt.now() - since
+        await pilot.click("#prompt-allow")
+        await pilot.pause()
+        assert isinstance(app.screen, tui.PermissionPrompt) == (status == "open"), desc
+    assert store.item(sid, ref)["status"] == status, desc
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("keys, desc", [
+    (["alt+i"], "Alt+I over the dialog: it steps aside, and the stuck session is interrupted"),
+    (["escape", "alt+i"], "Esc, then Alt+I in the inbox: interrupted"),
+])
+@pytest.mark.both
+async def test_the_permission_dialog_steps_aside_for_the_apps_keys(store, tmp_path, live, clock, keys, desc):
+    """Review: the dialog hides the app's keys, and interrupting a stuck session is the likely
+    move. A key the screen beneath binds dismisses it, as Esc does, and acts there; dismissed,
+    it stays away while the session stays selected."""
+    sid = store.create_session(str(tmp_path), name="hosted", runner="sdk")
+    ref = store.post_permission(sid, "Bash: gh pr merge 531", "")
+    app = WheelhouseApp(store)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pick(app, pilot, sid)
+        assert await prompted(app, pilot, clock) is not None, f"{desc}: open"
+        for key in keys:
+            await pilot.press(key)
+            await pilot.pause()
+        assert not isinstance(app.screen, tui.PermissionPrompt), f"{desc}: the dialog gone"
+        for _ in range(20):   # through a daemon, the command lands off the UI thread
+            await pilot.pause()
+            if store.session(sid)["host_command"]:
+                break
+        assert store.session(sid)["host_command"] == "interrupt", desc
+        assert await prompted(app, pilot, clock, shows=False) is None, f"{desc}: it stays away while selected"
+    assert store.item(sid, ref)["status"] == "open", f"{desc}: the permission still waits in the inbox"

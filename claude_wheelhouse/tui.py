@@ -138,6 +138,9 @@ SLOW_HOLD = 2.0
 # PANE_SLOW_EVERY seconds for each pane and hook
 TICK_WAIT = 0.3
 TICK_HOLD = 2.0
+# the permission dialog (#423) opens only once this long has passed without a key or click, and
+# never while a focused text box holds unsent text: a pause mid-sentence never puts it in the way
+PROMPT_QUIET = 2.0
 PANE_SLOW = 0.020
 PANE_SLOW_EVERY = 60.0
 LAG_EVERY = 300   # ticks (about seconds) between app.log's lines on the loop's lag (LoopLag, #405)
@@ -4801,9 +4804,15 @@ class PermissionPrompt(Dialog):
     (Allow), Alt+W (Always allow, only when Claude Code offered a rule) or Alt+D answer it.
     Deny first opens a box for an optional reason, which Enter or Alt+D sends; Esc there goes
     back. Esc, Dismiss or a click outside answers None: hidden until another session is
-    selected. Answers {"decision", "message"}, None, or GONE when the app takes it away (its
+    selected. A click on its buttons within GRACE of it opening is ignored, as one outside is:
+    it was aimed at what was there before. A key bound on the screen beneath and not its own
+    (Alt+I, Delete and the like: KEEPS and printable keys stay its own) dismisses it, as Esc
+    does, and acts there (WheelhouseApp.prompt_aside). Answers {"decision", "message"}, None, or GONE when the app takes it away (its
     session no longer selected, or the item answered elsewhere or withdrawn)."""
     GONE = "gone"
+    # keys it keeps whatever the screen beneath binds: never passed through to act there
+    KEEPS = frozenset({"enter", "escape", "tab", "shift+tab", "space", "up", "down", "left", "right",
+                       "pageup", "pagedown", "home", "end", "backspace"})
     BINDINGS = [Binding("alt+y", "decide('allow')", show=False), Binding("alt+w", "decide('always')", show=False),
                 Binding("alt+d", "decide('deny')", show=False)]
     DEFAULT_CSS = """
@@ -4880,6 +4889,8 @@ class PermissionPrompt(Dialog):
     @on(Button.Pressed)
     def pressed(self, event: Button.Pressed) -> None:
         event.stop()   # never the inbox's own permission buttons' handler
+        if self.now() - self.opened < self.GRACE:   # a click aimed at what was there before it opened
+            return
         if event.button.id == "prompt-dismiss":
             self.action_answer(None)
         else:
@@ -6408,6 +6419,8 @@ class WheelhouseApp(App):
             return
         if self.type_to_thread(event):
             return
+        if self.prompt_aside(event):   # the permission dialog steps aside for the key (#423)
+            await self.screen.dismiss(None)
         if not (await self._check_bindings(event.key, priority=True) or await self._check_bindings(event.key)):
             if event.key.startswith("alt+") and isinstance(self.focused, (TextArea, Input)):
                 return   # an Alt key bound elsewhere (a list's): never typed as its letter (#189)
@@ -6744,7 +6757,7 @@ class WheelhouseApp(App):
                 shown.dismiss(PermissionPrompt.GONE)
             return
         if not self.prompting(sid) or self.screen is not self.screen_stack[0] \
-                or self.wall() - self.pressed_at < TICK_WAIT \
+                or self.wall() - self.pressed_at < PROMPT_QUIET or self.unsent_in_focus() \
                 or any(r.target is not None for r in self.screen.query(DenyReason)):   # denying it in the inbox
             return
         items = self.open_permissions(sid)
@@ -6764,6 +6777,25 @@ class WheelhouseApp(App):
         self.push_screen(PermissionPrompt(sid, item["ref"], display_name(s), item["title"], read[0], read[1],
                                           items.index(item) + 1, len(items)),
                          lambda answer: self.prompt_answered(key, answer))
+
+    def unsent_in_focus(self) -> bool:
+        """Whether the focused text box (an answer box, the helper's, any one-line box) holds
+        text not yet sent: the person is mid-message, and the dialog waits."""
+        box = self.focused
+        text = box.text if isinstance(box, TextArea) else box.value if isinstance(box, Input) else ""
+        return bool(text.strip())
+
+    def prompt_aside(self, event: events.Key) -> bool:
+        """A key on the permission dialog that it doesn't keep (PermissionPrompt.KEEPS, a
+        character, or its own binding) but the screen beneath binds (Alt+I to interrupt the
+        stuck session, Delete, ...): whether to dismiss it, as Esc does, so the key acts there."""
+        prompt = self.screen
+        if not isinstance(prompt, PermissionPrompt) or len(self.screen_stack) < 2 \
+                or event.key in PermissionPrompt.KEEPS or event.is_printable:
+            return False
+        if any(event.key in bindings.key_to_bindings for _, bindings in prompt._modal_binding_chain):
+            return False   # its own, or its reason box's
+        return any(event.key in bindings.key_to_bindings for _, bindings in self.screen_stack[-2]._binding_chain)
 
     def prompt_read(self, key: tuple[str, str], thread) -> None:
         """A permission's body and whether it offers a rule, read: the dialog opens now if

@@ -1065,9 +1065,11 @@ the session has said nothing on it for 15 minutes. Nothing ever closes by itself
   one-line box for an optional reason (the session reads it as why, so it can try something
   else); Enter denies, empty or not, and Esc, wherever focus is, goes back to the buttons. While
   you have a session selected that is blocked on a permission, the prompt also shows in a dialog,
-  once you pause typing: the tool and command, and Allow (Alt+Y), Always allow (Alt+W, only when
-  Claude Code offers a rule to keep), Deny with an optional reason (Alt+D, then Enter) or Dismiss
-  (Esc). Enter and letter keys never answer it. With several open it shows the oldest first, "1 of
+  once you have pressed nothing for 2 seconds and no box you're typing in holds unsent text: the
+  tool and command, and Allow (Alt+Y), Always allow (Alt+W, only when Claude Code offers a rule to
+  keep), Deny with an optional reason (Alt+D, then Enter) or Dismiss (Esc). Enter and letter keys
+  never answer it, nor does a click in the moment it opens. Any other key the inbox has (Alt+I to
+  interrupt the session, Delete and the like) dismisses it, as Esc does, and acts as usual. With several open it shows the oldest first, "1 of
   N", and one answered in the inbox, or withdrawn, drops out. Other sessions' prompts never pop up,
   so the coordinator stays quiet: selecting a blocked session shows its dialog, and a dismissed
   one shows again once you select another session and come back. While a permission or Claude's
