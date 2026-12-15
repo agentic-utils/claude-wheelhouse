@@ -582,10 +582,12 @@ def send_queue(session: str) -> str:
 
 def asked_by(asked: int, what: str = "close"):
     """close_session's, park_sessions' and answer_permission's check: asked is the id of the person's own message in
-    this (the coordinator's) session, sent in their own words (Store.person_said's rule). The
-    message, or ValueError saying what's wrong."""
+    this (the coordinator's) session, sent in their own words (Store.person_said's rule): never
+    on a command item, where a run's output goes as the person's (quickshell, #257). The message,
+    or ValueError saying what's wrong."""
     m = _store.message(_sid, asked)
-    if m is None or m["kind"] is not None:
+    on = m is not None and m["item_ref"] and _store.item(_sid, m["item_ref"])
+    if m is None or m["kind"] is not None or (on and on["kind"] == "command"):
         raise ValueError(f"asked must be the id of the person's own message in your session asking for this "
                          f"{what}; {asked} isn't one")
     return m
@@ -672,7 +674,8 @@ def answer_permission(session: str, ref: str, decision: str, asked: int, message
     gone = f"{name} {ref} was answered already ({{}}): close your question about it"
     if item["status"] != "open":
         raise ValueError(gone.format(item["status"]))
-    if datetime.fromisoformat(said["created_at"]) < datetime.fromisoformat(item["created_at"]):
+    # stamped to the second, and the coordinator hears of a prompt 2 seconds after at least: a reply never shares its second
+    if datetime.fromisoformat(said["created_at"]) <= datetime.fromisoformat(item["created_at"]):
         raise ValueError(f"message {asked} was written before {name} raised {ref}, so it can't answer it: ask the "
                          "person about this prompt and cite their answer")
     if decision == "always" and item["answer"] != OFFERS_RULE:

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from textual.widgets import DataTable
 
-from claude_wheelhouse import features, host, launch, mcp_server, models, monitor, ordering, transcript, tui
+from claude_wheelhouse import features, host, hub, launch, mcp_server, models, monitor, ordering, transcript, tui
 from claude_wheelhouse.daemon import Daemon, hosts
 from claude_wheelhouse.hub import COORDINATOR_RETRY, Hub
 from claude_wheelhouse.store import (COORDINATOR, COORDINATOR_NAME, FROM_COORDINATOR, PRS_SINCE, Store,
@@ -566,6 +566,8 @@ def test_park_sessions_needs_the_persons_ask_and_never_itself(store, sid, coord,
     ("P1", "allow", "relay", "", True, "isn't one", "asked is the coordinator's own relay, not the person's words"),
     ("P1", "allow", "cancel", "", True, "isn't one", "asked is the wheelhouse's own cancel message, not the person's"),
     ("P1", "allow", "early", "", True, "written before demo raised P1", "asked is older than the prompt"),
+    ("P1", "allow", "same", "", True, "written before demo raised P1", "asked shares the prompt's second"),
+    ("P1", "allow", "output", "", True, "isn't one", "asked is a run's output, sent as the person's (#257)"),
     ("P1", "maybe", "coord", "", True, "decision must be allow, always or deny", "a decision there isn't"),
     ("T1", "allow", "coord", "", True, "demo T1 is a task, not a permission prompt", "not a permission"),
     ("P9", "allow", "coord", "", True, "no item P9 in demo", "no such item"),
@@ -584,8 +586,16 @@ def test_answer_permission(store, sid, coord, ref, decision, asked, message, ref
     ids = {"none": 9999, "demo": said_by_person(store, sid, "allow it"),
            "relay": said_by_person(store, coord, "allow it", kind=FROM_COORDINATOR),
            "early": said_by_person(store, coord, "go"),
+           "same": said_by_person(store, coord, "go"),
            "coord": said_by_person(store, coord, "allow it")}
     store.db.execute("UPDATE messages SET created_at = '2026-01-01T00:00:00+00:00' WHERE id = ?", (ids["early"],))
+    store.db.execute("UPDATE messages SET created_at = (SELECT created_at FROM items WHERE session_id = ? AND ref = 'P1') "
+                     "WHERE id = ?", (sid, ids["same"]))
+    store.db.execute("UPDATE messages SET created_at = '2027-01-01T00:00:00+00:00' WHERE id = ?", (ids["coord"],))
+    cmd, _ = store.post_command(coord, "echo allow", "to check the shell", want_output=True)
+    hub.send_or_queue(store, coord, cmd, "allow", now=True)   # what quickshell sends once it has run
+    ids["output"] = store.db.execute("SELECT max(id) FROM messages WHERE session_id = ?", (coord,)).fetchone()[0]
+    store.db.execute("UPDATE messages SET created_at = '2027-01-01T00:00:00+00:00' WHERE id = ?", (ids["output"],))
     store.request(coord, "park")   # told, then cancelled: the wheelhouse's cancel message (store.say_cancelled)
     store.db.execute("UPDATE sessions SET park_told_at = created_at WHERE id = ?", (coord,))
     store.cancel_request(coord, "park")
