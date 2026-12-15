@@ -682,7 +682,8 @@ class Host:
             self.split_asked.add(command)   # once per command: the same one again goes to the person
             self.store.post_item(self.sid, "permission", SPLIT_TITLE, split_note(command), status="split")
             return PermissionResultDeny(message=SPLIT_ASK)
-        ref = self.store.post_item(self.sid, "permission", tool_summary(name, inp), permission_body(name, inp, ctx))
+        ref = self.store.post_permission(self.sid, tool_summary(name, inp), permission_body(name, inp, ctx),
+                                         offers_rule=bool(ctx.suggestions))
         self.asking[ref] = None
         self.store.set_activity(self.sid, self.led(self.busy_line("thinking")))
         try:

@@ -3138,3 +3138,17 @@ def test_the_activity_line_names_what_the_turn_waits_on(host, store, sid, name, 
     ref, line = run(go())
     assert line == f"waiting on {ref}", desc
 
+
+@pytest.mark.parametrize("suggestions, answer, desc", [
+    (["rule"], store_mod.OFFERS_RULE, "Claude Code offered a rule: the item says so, for Always"),
+    ([], None, "none offered: no Always to give"),
+])
+def test_a_permission_says_whether_it_offers_a_rule(host, store, sid, suggestions, answer, desc):
+    async def go():
+        task = asyncio.create_task(host.can_use_tool("Bash", {"command": "ls"}, ctx(suggestions=suggestions)))
+        item = await until_open(store, sid)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return item
+    assert run(go())["answer"] == answer, desc
