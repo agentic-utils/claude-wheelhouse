@@ -414,7 +414,7 @@ class Host:
         self.person = person or getpass.getuser()
         self.client = None
         self.waiting: dict[str, asyncio.Future] = {}   # question refs an AskUserQuestion waits on
-        self.asking: set[str] = set()   # permission refs a can_use_tool call waits on
+        self.asking: dict[str, None] = {}   # permission refs a can_use_tool call waits on, oldest first
         self.split_asked: set[str] = set()   # chained Bash commands the session was asked to split (#329)
         # the person's message on an item, handed to the call waiting on it: still claimed,
         # confirmed once the call takes it, released (so it goes out as a turn) if withdrawn
@@ -584,7 +584,11 @@ class Host:
         self.quiet_since = None
         self.unsaid = None   # this turn's line replaces one left unwritten
         try:   # sent: a locked database mustn't make the caller think otherwise
-            self.store.set_activity(self.sid, compacting or "thinking")
+            # a call waiting on the person holds the turn up: its line stays (#423)
+            line = compacting or "thinking"
+            if waiting := self.busy_line(""):
+                line = f"{compacting} · {waiting}" if compacting else self.led(waiting)
+            self.store.set_activity(self.sid, line)
         except sqlite3.OperationalError:
             pass
         return key
@@ -599,6 +603,13 @@ class Host:
         """activity, led by the line of a compaction whose turn is to come or running."""
         line = self.compacting()
         return f"{line} · {activity}" if line and not activity.startswith(line) else activity
+
+    def busy_line(self, activity: str) -> str:
+        """activity, unless a call waits on the person: then `waiting on <ref>`, the oldest
+        permission's, else the oldest question's (#423). A turn sent meanwhile, or a stream
+        message, never hides what the session is stuck behind."""
+        ref = next(iter(self.asking), None) or next(iter(self.waiting), None)
+        return f"waiting on {ref}" if ref else activity
 
     # model and effort, changed live (.plan/model-effort.md)
 
@@ -672,8 +683,8 @@ class Host:
             self.store.post_item(self.sid, "permission", SPLIT_TITLE, split_note(command), status="split")
             return PermissionResultDeny(message=SPLIT_ASK)
         ref = self.store.post_item(self.sid, "permission", tool_summary(name, inp), permission_body(name, inp, ctx))
-        self.store.set_activity(self.sid, self.led(f"waiting on {ref}"))
-        self.asking.add(ref)
+        self.asking[ref] = None
+        self.store.set_activity(self.sid, self.led(self.busy_line("thinking")))
         try:
             while True:
                 item = self.store.item(self.sid, ref)
@@ -684,9 +695,9 @@ class Host:
             self.withdrawn(ref, "permission")
             raise
         finally:
-            self.asking.discard(ref)
+            self.asking.pop(ref, None)
         await self.taken(ref, "permission")
-        self.store.set_activity(self.sid, self.led("thinking"))   # its compaction's, if one is under way
+        self.store.set_activity(self.sid, self.led(self.busy_line("thinking")))   # its compaction's, if one is under way
         answer = json.loads(item["answer"] or "{}") if item else {}
         if answer.get("decision") in ("allow", "always"):
             keep = list(ctx.suggestions or []) if answer["decision"] == "always" else None
@@ -698,9 +709,9 @@ class Host:
         title, body = question_item(inp)
         ref = self.store.post_item(self.sid, "question", title, body)
         self.store.set_answer(self.sid, ref, HOST_QUESTION)
-        self.store.set_activity(self.sid, self.led(f"waiting on {ref}"))
         fut = asyncio.get_running_loop().create_future()
         self.waiting[ref] = fut
+        self.store.set_activity(self.sid, self.led(self.busy_line("thinking")))
         try:
             reply = await fut
         except asyncio.CancelledError:
@@ -712,7 +723,7 @@ class Host:
         if reply is None:
             return PermissionResultDeny(message=CLOSED_UNANSWERED)
         self.store.reply(self.sid, ref, "Passed to Claude as the answer.", status="answered")
-        self.store.set_activity(self.sid, self.led("thinking"))   # its compaction's, if one is under way
+        self.store.set_activity(self.sid, self.led(self.busy_line("thinking")))   # its compaction's, if one is under way
         return PermissionResultAllow(updated_input={**inp, "answers": question_answers(inp, reply)})
 
     async def taken(self, ref: str, kind: str) -> None:
@@ -1264,7 +1275,7 @@ class Host:
         While a compaction's turn is to come or runs, its line goes first (compacting): the
         turns before it and its own are part of the compaction, never the session free (#233)."""
         if not (self.taken_up and all(k in self.sent and self.sent[k].keepalive for k in self.taken_up)):
-            activity = self.led(activity)
+            activity = self.led(self.busy_line(activity))
             if self.parking_after and PARKS_AFTER_TURN not in activity:
                 activity = f"{activity} · {PARKS_AFTER_TURN}"
             self.store.set_activity(self.sid, activity)

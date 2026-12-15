@@ -2665,6 +2665,13 @@ class Store:
                                  (sid, ref)).fetchone()
         return bool(row) and row["status"] == "open" and (row["kind"] == "permission" or row["answer"] == HOST_QUESTION)
 
+    def blocked_on(self, sid: str) -> str | None:
+        """The oldest open call the session's turn waits on (waited_on), by ref, if any: what a
+        message sent meanwhile is queued behind (#423)."""
+        row = self._one("SELECT ref FROM items WHERE session_id = ? AND status = 'open' "
+                        "AND (kind = 'permission' OR answer = ?) ORDER BY id LIMIT 1", (sid, HOST_QUESTION))
+        return row["ref"] if row else None
+
     def waits_on(self, sid: str, ref: str | None) -> bool:
         """Whether ref is an open call the session's turn waits on (waited_on)."""
         with self.tx() as db:

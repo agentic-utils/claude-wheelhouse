@@ -1063,7 +1063,9 @@ the session has said nothing on it for 15 minutes. Nothing ever closes by itself
   a decision. A session in a terminal tab, where you may be at the keyboard, isn't asked to
   park itself, and a park there is never compacted. Permission items are answered with buttons: Allow and Always at once, while Deny opens a
   one-line box for an optional reason (the session reads it as why, so it can try something
-  else); Enter denies, empty or not, and Esc, wherever focus is, goes back to the buttons. A Bash
+  else); Enter denies, empty or not, and Esc, wherever focus is, goes back to the buttons. While a permission or Claude's
+  own question is open, the session's activity line says `waiting on <ref>`, and a message you
+  send it meanwhile shows as `you · queued behind <ref>` in the conversation. A Bash
   command that chains several commands at its top level (`&&`, `||`, `;` or a new line, outside
   quotes and heredocs; a pipe doesn't count) isn't put to you at first: the wheelhouse asks the
   session to run them as separate calls, so each can match its own permission rule, and a dimmed

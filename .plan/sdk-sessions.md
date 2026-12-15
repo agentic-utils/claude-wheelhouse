@@ -276,6 +276,7 @@ experimentation is low".
 | A message handed to a waiting call stays handed until its delivery is recorded; withdrawn meanwhile, it is released to go out as a turn | Forget it once the call resumes | A locked database could otherwise leave it marked delivered without Claude Code ever reading it |
 | Allow, Always and Deny sit over the permission item's answer box (#53: from the bar they read as a free-text answer); the bar carries Interrupt, Compact and Shell (since #59 under the session list, for the current session, D20; still in a full-screen item's bar), shown only when they apply; Compact and Shell confirm first, Interrupt doesn't | Keys, or a new pane | The bar is on every screen and already context-aware; no new key clashes |
 | The monitor and join notice stay for tab sessions | Remove them | Tabs remain supported, and a shell tab uses them |
+| While a permission or Claude's own question is open, the activity line keeps `waiting on <ref>` (the oldest permission's, else the oldest question's) through a turn sent meanwhile and the stream's messages, and a message sent meanwhile shows as `queued behind <ref>` in the conversation (#423) | Write thinking as each turn goes | Claude Code queues the message behind the tool call, which can't end until the ref is answered: thinking and sending hid why nothing moved |
 
 **Not done or not verified:**
 

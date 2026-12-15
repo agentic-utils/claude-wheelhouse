@@ -2201,12 +2201,13 @@ class Hub:
                         if m["item_ref"] is None and m["kind"] != "notice")
         tab = None if runner(s) == "sdk" and not s["shell"] else launch.tab_title(s)
         stages = compaction_entries(self.store.stages(sid), compacting_now(s)) + crash_entries(self.store.crashes(sid))
-        key = (s["name"] or short(sid), tab, follower.seen, depth, queued, sending, tuple(stages))
+        behind = None if tab else self.store.blocked_on(sid)   # its turn held up by a call waiting on the person (#423)
+        key = (s["name"] or short(sid), tab, follower.seen, depth, queued, sending, tuple(stages), behind)
         if follower.blocks_key != key:   # parsed once per change, not on every refresh tick
             more, capped = follower.more(depth), depth >= transcript.MAX_OLDER   # read back no further there
             follower.blocks_key, follower.blocks = key, transcript.blocks(
                 *key[:2], follower.view(depth), queued, functools.partial(self.sent, sid), sending, tuple(stages),
-                more and not capped, str(follower.path) if more and capped else None)
+                more and not capped, str(follower.path) if more and capped else None, behind=behind)
         return follower.blocks
 
     def older(self, sid: str) -> None:
