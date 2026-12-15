@@ -67,6 +67,7 @@ def as_row(**kw):
     ({"updated_at": "2026-11-13T09:00:00Z"}, {"updated": "2026-11-13T09:00:00Z", "branch": "doug/12", "number": 12}, "the rest"),
     ({"references": {"full": "autonomous-piloting/sim/tools!12"}}, {"repo": "autonomous-piloting/sim/tools"}, "the project's full path"),
     ({"references": None}, {"repo": "autonomous-piloting/av"}, "no references: the URL's"),
+    ({"target_branch": "staging"}, {"base": "staging", "branch": "doug/12"}, "the target branch (#424)"),
 ])
 def test_a_merge_request_as_a_row(kw, row, desc):
     got = as_row(**kw)

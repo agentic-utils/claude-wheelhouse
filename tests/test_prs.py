@@ -262,6 +262,9 @@ def test_pr_title_and_tip_carry_its_repo():
     item = {"kind": "pr", "ref": "PR108", "title": "Inbox pins", "body": URL}
     assert titled(item).plain == "claude-wheelhouse · Inbox pins"
     assert item_tip(item) == "PR108  claude-wheelhouse · Inbox pins"
+    assert item_tip(item, {URL: "staging <= doug/108"}) == "PR108  claude-wheelhouse · Inbox pins\nstaging <= doug/108", \
+        "the PRs pane's branches on a line of their own (#424)"
+    assert item_tip({**item, "kind": "task"}, {URL: "staging <= doug/108"}) == "PR108  Inbox pins", "a PR's alone"
     assert titled({"kind": "task", "title": "t", "body": URL}) == "t"
 
 

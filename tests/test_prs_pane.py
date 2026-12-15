@@ -216,6 +216,26 @@ async def test_the_tooltip_is_the_hovered_prs(store, sid, github, picked, desc):
 
 
 @pytest.mark.anyio
+async def test_the_branches_show_on_hover_in_the_pane_and_the_inbox(store, sid, github):
+    """#424: Doug, "Add a "<target> <= <source>" line to the tooltip text for the PR list". PR109's
+    node has no base, as a row cached before it was fetched: its tips as they were."""
+    for n in (github.tracked[0], github.found[0]):
+        n["baseRefName"] = "staging"
+    app = WheelhouseApp(store)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await settled(app, pilot)
+        assert app.pr_branches == {URL.format(108): "staging <= doug/108"}, "the pane's map, the base known"
+        table = app.query_one("#pr-list")
+        tips = {table.coordinate_to_cell_key((i, 0)).row_key.value: table.row_tip(i) for i in range(table.row_count)}
+        assert tips == {URL.format(108): "two-inc/wheelhouse #108: Change 108\nstaging <= doug/108",
+                        URL.format(109): "two-inc/wheelhouse #109: Change 109"}, "the PRs pane's"
+        inbox = app.items_table
+        inbox_tips = {ref: inbox.row_tip(inbox.get_row_index(f"{sid}|wheelhouse#{ref}")) for ref in ("PR108", "PR109")}
+        assert inbox_tips["PR108"].endswith("Change 108\nstaging <= doug/108"), inbox_tips
+        assert "<=" not in inbox_tips["PR109"], inbox_tips
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("list_id, desc", [
     ("#pr-list", "the PRs pane"),
     ("#items", "the inbox"),

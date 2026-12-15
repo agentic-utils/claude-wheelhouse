@@ -423,6 +423,8 @@ session.
   `PR` number, repo (when there's more than one), title and a light: red for a failed
   check, changes requested or a conflict with its base; orange, flashing, while checks
   run; yellow while a review is awaited; green when it's ready to merge; grey for a draft.
+  Hovering over a PR, here or in the inbox, shows the branch it merges into and its own
+  (`staging <= doug/42-fix`), as Detail does.
   One `gh api graphql` call, made by the daemon with `gh`'s own login, fetches them all
   every 5 minutes, when the pane is shown, 20 seconds after a session pushes or merges,
   and on `Alt+R`; every app shares it, and a merged or closed PR leaves the pane at once.

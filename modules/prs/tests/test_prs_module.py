@@ -432,6 +432,20 @@ def test_the_detail_text(d, has, lacks, desc):
     assert not any("javascript" in (lnk or "") for lnk in links), f"{desc}: a link only to a web page"
 
 
+@pytest.mark.parametrize("extra, line, desc", [
+    ({"baseRefName": "staging"}, "staging <= doug/1", "the base fetched"),
+    ({"baseRefName": "main", "headRefName": None}, "main <= ?", "no head branch"),
+    ({}, "", "a row cached before the base was (#424): no line"),
+])
+def test_the_branches_line_in_the_tip_and_detail(extra, line, desc):
+    r = fetch.row({**node(1), **extra})
+    r = {k: v for k, v in r.items() if k != "base"} if not extra else r   # an old cache row has no key at all
+    assert pane.branches(r) == line, desc
+    assert pane.tip(r) == "\n".join(t for t in ("two-inc/wheelhouse #1: PR number 1", line) if t), desc
+    first = pane.detail_text(r, None, linked=False).plain.split("\n")[0]
+    assert first == line if line else first.startswith(f"Branch: {r['branch']}"), f"{desc}: {first!r}"
+
+
 def test_a_failing_checks_web_link_opens_it():
     d = {"body": "", "history": [], "comments": [],
          "checks": [{"name": "CI / test", "url": "https://github.com/x/y/actions/runs/1", "state": "failing"}]}
