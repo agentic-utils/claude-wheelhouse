@@ -501,10 +501,12 @@ def titled(item, style: str = "") -> Text | str:
     return Text.assemble(*([(f"{repo} · ", "dim")] if repo else []), (item["title"], style))
 
 
-def item_tip(item) -> str:
-    """An inbox row's hover text: its ref and full title, a PR's with its repo."""
+def item_tip(item, branches: dict[str, str] | None = None) -> str:
+    """An inbox row's hover text: its ref and full title, a PR's with its repo, and on a line
+    of its own its branches as the PRs pane has them ("<target> <= <source>", #424), if it does."""
     repo = prs.repo_of(ordering.field(item, "body")) if item["kind"] == "pr" and "#" not in item["ref"] else ""
-    return f"{item['ref']}  {repo + ' · ' if repo else ''}{item['title']}"
+    line = (branches or {}).get(ordering.field(item, "body")) if item["kind"] == "pr" else None
+    return f"{item['ref']}  {repo + ' · ' if repo else ''}{item['title']}" + (f"\n{line}" if line else "")
 
 
 def still_open(item) -> bool:
@@ -5914,6 +5916,7 @@ class WheelhouseApp(App):
         self.ctx = api.Context(state_dir, self.module_sessions, self.stats_sid, usage=self.client.usage,
                                set_effort=self.set_effort, session_info=self.show_session_info)
         self.panes: list[Widget] = []   # the modules' widgets, mounted in their slots
+        self.pr_branches: dict[str, str] = {}   # each PR's branches, by URL, as the PRs pane last listed them (#424)
         # the helper chat (Alt+Q): its driver, made at the first question, and the chat, kept for the run
         self.helper: helper.Helper | None = None
         self.helper_log: list[dict] = []
@@ -7086,7 +7089,7 @@ class WheelhouseApp(App):
             row = key_of[id(it)]
             rows_out.append((row, self.item_cells(it, nested, names, queued, processing, awaiting, busy,
                                                   it["session_id"] in dead)))
-            tips[row] = item_tip(it)
+            tips[row] = functools.partial(item_tip, it, self.pr_branches) if it["kind"] == "pr" else item_tip(it)
         if len(self.cells_kept) > 2 * len(rows) + 100:   # the rows gone, kept no longer
             self.cells_kept = {k: v for k, v in self.cells_kept.items() if f"{k[0]}|{k[1]}" in tips}
         if not self.filter_sid:   # under the inbox's own order, at the top (#236); else between the active and settled
@@ -7752,9 +7755,17 @@ class WheelhouseApp(App):
                                    show_doc=self.show_doc, open_doc=self.open_doc, relayout=self.fit_compact,
                                    shown_doc=lambda: self.shown_doc[0] if self.shown_doc else None,
                                    show_item=self.show_item, unselect=self.unselect, send=self.module_send, setting=self.client.setting,
+                                   set_pr_branches=self.set_pr_branches,
                                    set_setting=self.client.set_setting,
                                    confirm=lambda prompt, then: self.push_screen(Confirm(prompt), then),
                                    ask=lambda prompt, offered, then: self.push_screen(Ask(prompt, offered), then))
+
+    def set_pr_branches(self, branches: dict[str, str]) -> None:
+        """The PRs pane's branches for each PR it lists (api.Context.set_pr_branches): the inbox's
+        PR rows read them as they hover, the one under a still pointer at once."""
+        self.pr_branches.clear()
+        self.pr_branches.update(branches)
+        self.items_table.tip_again()
 
     def module_send(self, sid: str, ref: str | None, text: str) -> None:
         """A module's text sent to a session (api.Context.send), as an answer goes: queued or

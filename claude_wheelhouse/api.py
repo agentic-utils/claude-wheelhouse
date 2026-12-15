@@ -179,6 +179,9 @@ class Context:
     set_pr_states: Callable[[dict[str, str]], None] | None = None
     # when a session last pushed, merged, readied or closed a PR (epoch seconds), else None. None TUI side
     pr_activity: Callable[[], float | None] | None = None
+    # each PR's branches, {url: "<target> <= <source>"}, as the inbox's PR rows hover with them
+    # (#424): every PR the pane lists, the last call's map replacing the one before. None daemon side
+    set_pr_branches: Callable[[dict[str, str]], None] | None = None
     # an item shown in the Detail pane, highlighted in the inbox: (session id, ref). None daemon side
     show_item: Callable[[str, str], None] | None = None
     # nothing selected in the inbox, its highlight hidden, and Detail saying why: (note). For a

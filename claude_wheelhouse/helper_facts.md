@@ -1,4 +1,4 @@
-<!-- fact sheet stamp: version 318, 2026-12-12T19:53:39Z, source c4f55eb0a6d4b7ff (make facts restamps it: AGENTS.md) -->
+<!-- fact sheet stamp: version 319, 2026-12-15T14:59:02Z, source 3afbf4f181954b67 (make facts restamps it: AGENTS.md) -->
 # Wheelhouse fact sheet
 
 What the helper chat knows before any question. The guide below is written by hand; the
@@ -437,3 +437,4 @@ The app's command line args (make args). Give them to make run in ARGS, for exam
 - A session is told its context size as it passes 200k tokens and every 100k after, once each until it compacts: the cue to compact at its next natural break (in a tab, to suggest /compact to you). Told only during a turn, never waking an idle session, and never for what it was already past when the wheelhouse started.
 - A session whose wheelhouse MCP server started on older code than the wheelhouse's (a pull and a restart since) shows ⟳, needs relaunch, and Relaunch all (Alt+Shift+L) now stops and starts it again too: so a pull, a restart and Relaunch all land every session on the new code.
 - MAX_CORES caps the CPUs the app, the daemon and every session they launch may use, with all they start, so other work on the machine keeps the rest (Linux).
+- A PR shows the branch it merges into and its own, as target <= source, when you hover over it (in the PRs pane or the inbox) and in Detail.

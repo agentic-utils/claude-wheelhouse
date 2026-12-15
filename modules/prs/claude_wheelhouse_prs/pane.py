@@ -146,8 +146,14 @@ def short(r: dict) -> str:
     return r["repo"].rpartition("/")[2] or api.repo_of(r["url"])
 
 
+def branches(r: dict) -> str:
+    """The branch a PR merges into and its own, as "<target> <= <source>" (#424); '' for a row
+    cached before the target was fetched."""
+    return f"{r['base']} <= {r['branch'] or '?'}" if r.get("base") else ""
+
+
 def tip(r: dict) -> str:
-    return f"{r['repo']} #{r['number']}: {clean(r['title'])}"
+    return "\n".join(t for t in (f"{r['repo']} #{r['number']}: {clean(r['title'])}", branches(r)) if t)
 
 
 def link(url: str) -> Text:
@@ -296,8 +302,11 @@ def detail_text(r: dict, d: dict | None, linked: bool) -> Text:
     if linked:
         out.append_text(link(r["url"])).append("\n")
         out.append(clean(r["title"]) or f"PR {r['number']}", style="bold").append("\n")
+    if line := branches(r):
+        out.append(line).append("\n")
     out.append("  ·  ".join(f"{label}: {value}" for label, value in (
-        ("Branch", r["branch"] or "?"), ("Review", (r["review"] or "none required").lower().replace("_", " ")),
+        *(() if line else (("Branch", r["branch"] or "?"),)),
+        ("Review", (r["review"] or "none required").lower().replace("_", " ")),
         ("Mergeable", (r["mergeable"] or "unknown").lower()))), style=GREY)
     if d is None:
         return out.append("\n\nFetching its checks, description, history and comments…", style=GREY)
@@ -670,6 +679,8 @@ class Prs(Vertical):
         self.error, self.warning = got.get("error"), got.get("warning")
         if self.error is None:
             self.rows = got.get("prs", [])
+            if self.ctx.set_pr_branches is not None:   # the inbox's PR rows hover with them too
+                self.ctx.set_pr_branches({r["url"]: line for r in self.rows if (line := branches(r))})
         self.paint()
         self.paint_detail()
         if self.in_detail is not None and self.in_detail[0] == "item":   # not a card picked here

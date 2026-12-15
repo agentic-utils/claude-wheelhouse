@@ -452,7 +452,9 @@ FEATURES: tuple[Feature, ...] = (
                  "session's queue when you ask, and closes or parks the sessions you ask it to, as Stop & Forget "
                  "and Park do. It acts on a clear request without asking again, and asks the session that owns the "
                  "code for a control it lacks."),
-
+    Feature("pr-branches", UNRELEASED, ADVANCED,
+            note="A PR shows the branch it merges into and its own, as target <= source, when you hover over it "
+                 "(in the PRs pane or the inbox) and in Detail."),
 )
 
 

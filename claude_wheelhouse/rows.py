@@ -74,9 +74,10 @@ class KeepColours:
 class RowTips:
     """A DataTable mixin: the row under the pointer's full text as the table's tooltip, which
     a narrow column cuts off. A list says what that is for a row in `tips`, by row key, as it
-    paints, or overrides `row_tip(row)` (its index; None or '' for none). The tooltip changes
-    only when the pointer's row does; tip_again() asks again for the row under it, when the
-    rows change under a still pointer. The pointer's row is its own (tip_row), not the hover
+    paints (text, or a callable giving it as the pointer arrives), or overrides `row_tip(row)`
+    (its index; None or '' for none). The tooltip changes only when the pointer's row does;
+    tip_again() asks again for the row under it, when the rows change under a still pointer
+    (or what a callable reads does). The pointer's row is its own (tip_row), not the hover
     shade's: DataTable moves that only while the cursor shows, so a table with its cursor
     hidden tipped the first row wherever the pointer was (#184)."""
 
@@ -84,7 +85,8 @@ class RowTips:
     tip_row = -1      # the row under the pointer, -1 for none (the header, or below the rows)
 
     def row_tip(self, row: int) -> str | None:
-        return self.tips.get(self.coordinate_to_cell_key((row, 0)).row_key.value)
+        tip = self.tips.get(self.coordinate_to_cell_key((row, 0)).row_key.value)
+        return tip() if callable(tip) else tip   # a callable: read as it hovers, for what changes between paints
 
     def _on_mouse_move(self, event) -> None:
         # Textual runs every class's _on_mouse_move in turn, DataTable's too: no super() call

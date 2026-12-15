@@ -39,7 +39,7 @@ FAILED = ("FAILURE", "ERROR")
 RUNNING = ("PENDING", "EXPECTED")
 
 FIELDS = """fragment F on PullRequest {
-  number title url isDraft state updatedAt headRefName reviewDecision mergeable
+  number title url isDraft state updatedAt headRefName baseRefName reviewDecision mergeable
   repository { nameWithOwner }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
 }"""
@@ -190,7 +190,7 @@ def row(node: dict) -> dict | None:
     return {"url": api.pr_url(node["url"]) or node["url"], "number": node.get("number"),
             "title": node.get("title") or "", "draft": bool(node.get("isDraft")),
             "state": node.get("state") or "", "updated": node.get("updatedAt") or "",
-            "branch": node.get("headRefName") or "", "review": node.get("reviewDecision"),
+            "branch": node.get("headRefName") or "", "base": node.get("baseRefName") or "", "review": node.get("reviewDecision"),
             "mergeable": node.get("mergeable"), "checks": (rollup or {}).get("state"),
             "repo": (node.get("repository") or {}).get("nameWithOwner") or ""}
 
@@ -430,7 +430,7 @@ def mr_row(url: str, data: dict) -> dict | None:
     full = ((data.get("references") or {}).get("full") or "").rpartition("!")[0]
     return {"url": url, "number": data["iid"], "title": DRAFT_MARK.sub("", title) if draft else title, "draft": draft,
             "state": STATE.get(data.get("state"), ""), "updated": data.get("updated_at") or "",
-            "branch": data.get("source_branch") or "",
+            "branch": data.get("source_branch") or "", "base": data.get("target_branch") or "",
             "review": {"not_approved": "REVIEW_REQUIRED", "requested_changes": "CHANGES_REQUESTED"}.get(detailed),
             "mergeable": mr_mergeable(data), "checks": CHECKS.get(pipeline.get("status")),
             "repo": full or api.parse_mr(url)[1]}
