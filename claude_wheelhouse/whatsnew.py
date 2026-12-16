@@ -467,8 +467,8 @@ FEATURES: tuple[Feature, ...] = (
                  "answers one you haven't, and closes its question when you answer the prompt elsewhere."),
     Feature("coordinator-sessions", UNRELEASED, ADVANCED, when="sdk",
             note="Ask the coordinator for a new session (\"spin me up a session to do X\") and it starts one in "
-                 "the wheelhouse, in the directory you name, with a brief as its first prompt. It also unparks the "
-                 "sessions you ask it to, as Unpark does."),
+                 "the wheelhouse, in the directory you name, with your request, quoted, as its first prompt, and shows "
+                 "you the brief it sent. It also unparks the sessions you ask it to, as Unpark does."),
 )
 
 

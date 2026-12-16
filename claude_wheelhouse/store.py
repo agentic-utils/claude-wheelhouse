@@ -896,11 +896,13 @@ class Store:
 
     def create_session(self, cwd: str, name: str = "", ticket: str = "", brief: str = "",
                        sid: str | None = None, runner: str | None = None, model: str | None = None,
-                       effort: str | None = None, role: str | None = None) -> str:
+                       effort: str | None = None, role: str | None = None, unique: bool = False) -> str:
         """A new session, or (with sid) an adopted one keeping its Claude session id. Its
         model and effort, if given, are launched with, chosen now; unset (adopted), Claude Code's own.
         role: COORDINATOR for the coordinator (#413), refused while there is one already, and
-        named COORDINATOR_NAME whatever name is given (#420)."""
+        named COORDINATOR_NAME whatever name is given (#420). unique: refused if another session has
+        the name already, in any case, checked in the insert's transaction so a retry can't race
+        past it (the coordinator's create_session, #428: it names sessions by name)."""
         adopted = sid is not None
         sid = sid or str(uuid.uuid4())
         runner = runner or default_runner()
@@ -918,6 +920,8 @@ class Store:
             if role and (other := db.execute("SELECT id, name FROM sessions WHERE role = ?", (role,)).fetchone()):
                 raise ValueError(f"there is a coordinator already, {other['name'] or other['id'][:8]}: "
                                  "Stop & Forget it before making another")
+            if unique and db.execute("SELECT 1 FROM sessions WHERE lower(name) = lower(?)", (name,)).fetchone():
+                raise ValueError(f"there is a session named {name!r} already: choose another name")
             db.execute(
                 "INSERT INTO sessions (id, name, ticket, brief, cwd, created_at, adopted, runner, model, effort, "
                 "model_chosen_at, effort_chosen_at, role) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",

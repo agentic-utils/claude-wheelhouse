@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from claude_wheelhouse import features, host as host_mod, launch
+from claude_wheelhouse import features, host as host_mod, launch, steps
 from claude_wheelhouse import store as store_mod
 from claude_wheelhouse.host import (CANCELLED, compact_ask, HOST_QUESTION, Cycle, Host, format_turn,
                                     keep_notes, question_answers, question_item, tool_summary)
@@ -792,6 +792,32 @@ def test_run_stops(store, sid, monkeypatch, ending, activity, desc):
     assert [c["why"] for c in crashes] == ([activity.removeprefix("stopped: ")] if activity else []), \
         f"{desc}: only a crash is recorded, for the hub to relaunch"
 
+
+
+@pytest.mark.parametrize("hours, steps_given, desc", [
+    (None, [], "nothing given: the default keepalive, no step"),
+    ("2.5", ["{event}.{sw}=off"], "the host's flags: handed on to its MCP server"),
+])
+def test_options_hand_the_hosts_flags_to_its_mcp_server(host, sid, monkeypatch, hours, steps_given, desc):
+    """The coordinator's MCP server starts hosts (#428): it reads the keepalive and --step
+    values the daemon gave this host from the environment the host hands it."""
+    event = next(iter(steps.EVENTS))
+    sw = steps.switches(event)[0]
+    monkeypatch.setattr(steps, "_flags", {})
+    monkeypatch.delenv("WHEELHOUSE_KEEPALIVE_HOURS", raising=False)
+    if hours:
+        features.set_keepalive_hours(hours)
+    steps.set_flags([v.format(event=event, sw=sw) for v in steps_given])
+    env = host.options(resume=True).mcp_servers["wheelhouse"]["env"]
+    assert env["WHEELHOUSE_KEEPALIVE_HOURS"] == (hours or f"{features.KEEPALIVE_HOURS:g}"), desc
+    assert {k: v for k, v in env.items() if k.startswith("WHEELHOUSE_STEP_")} == (
+        {f"WHEELHOUSE_{steps.env_key(event, sw)}": "off"} if steps_given else {}), desc
+    monkeypatch.setattr(features, "_keepalive_hours", None)   # the MCP server: no flags, only this environment
+    monkeypatch.setattr(steps, "_flags", {})
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    assert features.keepalive_hours() == float(hours or features.KEEPALIVE_HOURS), desc
+    assert (steps.fixed(event, sw) or (None,))[0] is (False if steps_given else None), desc
 
 def test_options_take_a_long_stream_message(store, sid):
     assert Host(store, sid, client_factory=FakeClient).options(False).max_buffer_size == 64 * 1024 * 1024

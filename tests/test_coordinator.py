@@ -642,9 +642,11 @@ def launched(monkeypatch):
 @pytest.mark.parametrize("args, whose, kind, refused, desc", [
     ({"name": "Coordinator"}, "coord", None, "the coordinator's own name", "the coordinator's name"),
     ({"name": " coordinator "}, "coord", None, "the coordinator's own name", "its name in any case"),
+    ({"name": "DEMO"}, "coord", None, "a session named 'DEMO' already", "a name another session has, in any case"),
+    ({"name": "  "}, "coord", None, "name must say", "no name"),
     ({"directory": "proj"}, "coord", None, "must be an absolute path", "a relative directory"),
     ({"directory": "~/nowhere"}, "coord", None, "no such directory", "a directory that doesn't exist"),
-    ({"brief": "  "}, "coord", None, "brief must say", "an empty brief"),
+    ({"brief": "  "}, "coord", None, "brief must give", "an empty brief"),
     ({"model": "gpt-9"}, "coord", None, "model must be one of", "a model models.py doesn't know"),
     ({"effort": "huge"}, "coord", None, "effort must be one of", "an effort models.py doesn't know"),
     ({}, "coord", FROM_COORDINATOR, "isn't one", "not the person's own words"),
@@ -679,11 +681,15 @@ def test_create_session_starts_one_hosted(store, coord, tmp_path, monkeypatch, l
                                      model, effort)
     s = next(r for r in store.sessions() if r["id"] != coord)
     where = f"gws routing ({s['id'][:8]}) in {tmp_path / 'proj'}"
-    assert said == (f"made {where}, but it didn't start: no claude" if fails else f"started {where}"), desc
+    head = f"made {where}, but it didn't start: no claude" if fails else f"started {where}"
+    assert said == f"{head}\nits brief, as sent:\nlook into it", f"{desc}: the brief verbatim, to show the person"
     assert (s["name"], s["cwd"], s["brief"], s["runner"], s["role"]) == (
         "gws routing", str(tmp_path / "proj"), "look into it", "sdk", None), desc
     assert (s["model"], s["effort"]) == models.chosen(model or None, effort or None), desc
     assert [r["id"] for r in launched] == ([] if fails else [s["id"]]), desc
+    with pytest.raises(Exception, match="a session named 'Gws Routing' already"):
+        mcp_server.create_session("Gws Routing", directory.format(tmp=tmp_path), "look into it", asked)
+    assert len(store.sessions()) == 2, f"{desc}: a retry makes no second session"
 
 
 @pytest.mark.parametrize("status, parked, op, tab, said, launches, parked_after, desc", [

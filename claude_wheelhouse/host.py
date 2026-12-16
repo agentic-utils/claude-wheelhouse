@@ -487,11 +487,19 @@ class Host:
 
     # options and connection
 
+    def mcp_env(self) -> dict[str, str]:
+        """The MCP server's environment: its session and database, and the keepalive and --step
+        values this host was started with, which reach it no other way (they came as flags).
+        The coordinator's MCP server starts hosts (create_session, unpark_sessions, #428), and
+        hands them on as the daemon would."""
+        return {"WHEELHOUSE_SESSION_ID": self.sid, "WHEELHOUSE_DB": str(self.store.path),
+                f"WHEELHOUSE_{features.KEEPALIVE_KEY}": f"{features.keepalive_hours():g}", **steps.flag_env()}
+
     def options(self, resume: bool):
         from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
         python = sys.executable
         mcp = {"wheelhouse": {"type": "stdio", "command": python, "args": ["-m", "claude_wheelhouse", "mcp"],
-                              "env": {"WHEELHOUSE_SESSION_ID": self.sid, "WHEELHOUSE_DB": str(self.store.path)}}}
+                              "env": self.mcp_env()}}
         session = self.store.session(self.sid)
         # launched as chosen, every time: a resume would drop a live effort change
         self.applied = (models.field(session, "model"), models.field(session, "effort"))

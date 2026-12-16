@@ -138,12 +138,14 @@ def open_session(store: Store, sid: str, sdk: bool, restore: bool = False, may_t
 
 
 def new_session(store: Store, sdk: bool, opener: Callable, cwd: str, name: str, ticket: str, brief: str,
-                runner: str, model: str | None = None, effort: str | None = None, role: str | None = None) -> "Done":
+                runner: str, model: str | None = None, effort: str | None = None, role: str | None = None,
+                unique: bool = False) -> "Done":
     """Hub.new_session, for a caller with no hub (the coordinator's create_session, #428): a new
     session, launched by opener (sid: Done, as Hub.open_session). Its model and effort as
     given, else the defaults (models.chosen): stored either way, so every launch of it passes
     them. A host only in SDK mode (sdk): out of it, runner sdk is refused before anything is
-    created. role COORDINATOR (#413): the coordinator, always a host's, and refused while there is one."""
+    created. role COORDINATOR (#413): the coordinator, always a host's, and refused while there is one.
+    unique: refused if the name is taken (Store.create_session)."""
     if runner == "sdk" and not sdk:
         return Done(False).say("a new session runs in a tab", "error")
     if role == COORDINATOR and runner != "sdk":
@@ -151,8 +153,8 @@ def new_session(store: Store, sdk: bool, opener: Callable, cwd: str, name: str, 
     model, effort = models.chosen(model, effort)
     try:
         sid = store.create_session(cwd, name=name, ticket=ticket, brief=brief, runner=runner, model=model,
-                                   effort=effort, role=role)
-    except ValueError as e:   # a second coordinator, a role unknown
+                                   effort=effort, role=role, unique=unique)
+    except ValueError as e:   # a second coordinator, a role unknown, a name taken
         return Done(False).say(str(e), "error")
     done = opener(sid)
     done.sid = sid

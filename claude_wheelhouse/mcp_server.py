@@ -670,20 +670,23 @@ def opener(sid: str, restore: bool = False, may_tab: bool = False, elsewhere: st
 
 @coordinator_tool
 def create_session(name: str, directory: str, brief: str, asked: int, model: str = "", effort: str = "") -> str:
-    """Coordinator only. Start a new session for the person, as their New session dialog does:
-    in the wheelhouse (SDK-hosted), in directory, with brief as its first prompt. Only when the
-    person asked for one; act on a clear request without asking again, and put everything the
-    session needs to know in the brief, which is all it starts with. name: what it is called
-    in the session list (never the coordinator's own). directory: an absolute path that
-    exists; ~ is expanded. asked: the id of the person's own message in your session that
-    asked for this: its header says `(message N)`. model and effort: only if the person said;
-    the defaults otherwise. Says the new session's name and id."""
+    """Coordinator only. Start a new session the person asked for, as their New session dialog
+    does: in the wheelhouse (SDK-hosted), in directory, with brief as its first prompt. The
+    brief is the person's request in their own words, quoted, plus only the context the session
+    needs to act on it: nothing of your own about what it should cover or hand back. name: what
+    it is called in the session list, taken by no other session (in any case), never the
+    coordinator's. directory: an absolute path that exists; ~ is expanded. asked: the id of the
+    person's own message in your session that asked for this: its header says `(message N)`.
+    model and effort: only if the person said; the defaults otherwise. Says the new session's
+    name and id, and the brief it was sent, verbatim, to show the person."""
     asked_by(asked, "new session")
     name, brief = " ".join(name.split()), brief.strip()
+    if not name:
+        raise ValueError("name must say what the session is called: the person finds it by that name")
     if name.lower() == COORDINATOR_NAME.lower():
         raise ValueError(f"{COORDINATOR_NAME} is the coordinator's own name: choose another")
     if not brief:
-        raise ValueError("brief must say what the session is to do: it is its first prompt")
+        raise ValueError("brief must give the person's request: it is the session's first prompt")
     cwd = os.path.expanduser(directory.strip())
     if not os.path.isabs(cwd):
         raise ValueError(f"directory must be an absolute path, such as ~/projects/repo, not {directory!r}")
@@ -692,14 +695,13 @@ def create_session(name: str, directory: str, brief: str, asked: int, model: str
     cwd = os.path.normpath(cwd)
     models.chosen(model or None, effort or None)   # ValueError naming the choices, before anything is made
     done = hub.new_session(_store, COORDINATOR_SDK, opener, cwd, name, "", brief, "sdk",
-                           model or None, effort or None)
+                           model or None, effort or None, unique=True)
     said = "; ".join(e.text for e in done.notices)
     if done.sid is None:
         raise ValueError(f"no session was made: {said}")
-    s = _store.session(done.sid)
-    made = f"{hub.display_name(s)} ({done.sid[:8]}) in {cwd}"
-    return f"started {made}" if done.ok else f"made {made}, but it didn't start: {said}"
-
+    made = f"{name} ({done.sid[:8]}) in {cwd}"
+    head = f"started {made}" if done.ok else f"made {made}, but it didn't start: {said}"
+    return f"{head}\nits brief, as sent:\n{brief}"
 
 def unpark_one(s) -> str:
     """unpark_sessions for one session, as the person's Unpark: one parked and not running comes
