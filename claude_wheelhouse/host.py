@@ -219,8 +219,8 @@ def where(m) -> str:
 def format_turn(msgs, person: str | None = None, ids: bool = False) -> str:
     """The person's messages sent since the last turn, as one user turn. No length limit
     here: the host types them, it doesn't print notifications. ids: each of the person's own
-    messages says its id, for the coordinator's close_session (#416), park_sessions (#420) and
-    answer_permission (#423), whether it was said on an item or in chat."""
+    messages says its id, for the coordinator's close_session (#416), park_sessions (#420),
+    create_session and unpark_sessions (#428) and answer_permission (#423), whether it was said on an item or in chat."""
     person = person or getpass.getuser()
     parts = []
     for m in msgs:
@@ -487,11 +487,20 @@ class Host:
 
     # options and connection
 
+    def mcp_env(self) -> dict[str, str]:
+        """The MCP server's environment: its session and database, SDK mode as open_host passed
+        it, and the keepalive and --step values this host was started with, which reach it no
+        other way (they came as flags).
+        The coordinator's MCP server starts hosts (create_session, unpark_sessions, #428), and
+        hands them on as the daemon would."""
+        return {"WHEELHOUSE_SESSION_ID": self.sid, "WHEELHOUSE_DB": str(self.store.path),
+                f"WHEELHOUSE_{features.KEEPALIVE_KEY}": f"{features.keepalive_hours():g}", **features.sdk_env(), **steps.flag_env()}
+
     def options(self, resume: bool):
         from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
         python = sys.executable
         mcp = {"wheelhouse": {"type": "stdio", "command": python, "args": ["-m", "claude_wheelhouse", "mcp"],
-                              "env": {"WHEELHOUSE_SESSION_ID": self.sid, "WHEELHOUSE_DB": str(self.store.path)}}}
+                              "env": self.mcp_env()}}
         session = self.store.session(self.sid)
         # launched as chosen, every time: a resume would drop a live effort change
         self.applied = (models.field(session, "model"), models.field(session, "effort"))

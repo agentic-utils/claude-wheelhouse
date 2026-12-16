@@ -203,6 +203,13 @@ def sdk_enabled() -> bool:
     return setting is not None and setting[0].lower() == "true"
 
 
+def sdk_env() -> dict[str, str]:
+    """SDK mode as this process has it, as the environment variable a process it starts reads
+    (WHEELHOUSE_ENABLE_SDK): --enable-sdk reaches no host, nor its MCP server, otherwise. The
+    coordinator's MCP server starts hosts (#428) by it."""
+    return {f"WHEELHOUSE_{KEY}": "true" if sdk_enabled() else "false"}
+
+
 def set_usage_mode(mode: str) -> None:
     """--usage-mode on the command line."""
     global _usage_mode

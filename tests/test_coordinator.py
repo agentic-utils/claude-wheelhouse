@@ -192,6 +192,8 @@ CALLS = [
     ("send_queue", {"session": "demo"}),
     ("close_session", {"sessions": ["demo"], "asked": 1}),
     ("park_sessions", {"sessions": ["demo"], "asked": 1}),
+    ("create_session", {"name": "gws", "directory": "/tmp", "brief": "look into it", "asked": 1}),
+    ("unpark_sessions", {"sessions": ["demo"], "asked": 1}),
     ("answer_permission", {"session": "demo", "ref": "P1", "decision": "allow", "asked": 1}),
     ("flag", {"session": "demo", "ref": "T1", "why": "it blocks a merge"}),
     ("unflag", {"session": "demo", "ref": "T1"}),
@@ -624,3 +626,118 @@ def test_answer_permission_never_its_own(store, sid, coord):
     with pytest.raises(Exception, match="no other session named 'coord'"):
         mcp_server.answer_permission("coord", "P1", "allow", asked)
     assert store.item(coord, "P1")["status"] == "open", "its own prompts are the person's to answer"
+
+
+# starting and unparking sessions (#428)
+
+
+@pytest.fixture
+def launched(monkeypatch, sdk_on):
+    """Every launch a test asks for, as the session's row then: nothing real starts. SDK mode
+    on, as the coordinator's host passes it on."""
+    rows = []
+    monkeypatch.setattr(launch, "open_session", lambda s, i, may_tab=True: rows.append(s.session(i)))
+    return rows
+
+
+@pytest.mark.parametrize("args, whose, kind, refused, desc", [
+    ({"name": "Coordinator"}, "coord", None, "the coordinator's own name", "the coordinator's name"),
+    ({"name": " coordinator "}, "coord", None, "the coordinator's own name", "its name in any case"),
+    ({"name": "DEMO"}, "coord", None, "a session named 'DEMO' already", "a name another session has, in any case"),
+    ({"name": "  "}, "coord", None, "name must say", "no name"),
+    ({"directory": "proj"}, "coord", None, "must be an absolute path", "a relative directory"),
+    ({"directory": "~/nowhere"}, "coord", None, "no such directory", "a directory that doesn't exist"),
+    ({"brief": "  "}, "coord", None, "brief must give", "an empty brief"),
+    ({"model": "gpt-9"}, "coord", None, "model must be one of", "a model models.py doesn't know"),
+    ({"effort": "huge"}, "coord", None, "effort must be one of", "an effort models.py doesn't know"),
+    ({}, "coord", FROM_COORDINATOR, "isn't one", "not the person's own words"),
+    ({}, "demo", None, "isn't one", "a message in another session"),
+    ({}, "coord", "sdk off", "a new session runs in a tab", "SDK mode off, as the host passed it on"),
+])
+def test_create_session_refuses(store, sid, coord, tmp_path, monkeypatch, launched, args, whose, kind, refused,
+                                desc):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "proj").mkdir()
+    if kind == "sdk off":
+        monkeypatch.setattr(features, "_flag", False)
+        kind = None
+    asked = said_by_person(store, coord if whose == "coord" else sid, "spin me up a session", kind=kind)
+    as_session(store, coord)
+    call = {"name": "gws", "directory": "~/proj", "brief": "look into it", "asked": asked, **args}
+    with pytest.raises(Exception, match=refused):
+        mcp_server.create_session(**call)
+    assert len(store.sessions()) == 2 and launched == [], f"{desc}: nothing made or launched"
+
+
+@pytest.mark.parametrize("directory, model, effort, fails, desc", [
+    ("~/proj", "", "", False, "~ expanded, the defaults"),
+    ("{tmp}/proj/", "claude-opus-5-5", "xhigh", False, "an absolute path, the model and effort asked for"),
+    ("~/proj", "", "", True, "made, but its launch failed"),
+])
+def test_create_session_starts_one_hosted(store, coord, tmp_path, monkeypatch, launched, directory, model, effort,
+                                          fails, desc):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "proj").mkdir()
+    if fails:
+        monkeypatch.setattr(launch, "open_session", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no claude")))
+    asked = said_by_person(store, coord, "spin me up a session")
+    as_session(store, coord)
+    said = mcp_server.create_session(" gws  routing ", directory.format(tmp=tmp_path), " look into it ", asked,
+                                     model, effort)
+    s = next(r for r in store.sessions() if r["id"] != coord)
+    where = f"gws routing ({s['id'][:8]}) in {tmp_path / 'proj'}"
+    head = f"made {where}, but it didn't start: no claude" if fails else f"started {where}"
+    assert said == f"{head}\nits brief, as sent:\nlook into it", f"{desc}: the brief verbatim, to show the person"
+    assert (s["name"], s["cwd"], s["brief"], s["runner"], s["role"]) == (
+        "gws routing", str(tmp_path / "proj"), "look into it", "sdk", None), desc
+    assert (s["model"], s["effort"]) == models.chosen(model or None, effort or None), desc
+    assert [r["id"] for r in launched] == ([] if fails else [s["id"]]), desc
+    with pytest.raises(Exception, match="a session named 'Gws Routing' already"):
+        mcp_server.create_session("Gws Routing", directory.format(tmp=tmp_path), "look into it", asked)
+    assert len(store.sessions()) == 2, f"{desc}: a retry makes no second session"
+
+
+@pytest.mark.parametrize("status, parked, op, tab, said, launches, parked_after, desc", [
+    ("dead", True, None, False, "demo: unparked, starting again", True, False, "parked: comes back hosted"),
+    ("live", True, None, False, "demo: unparked (it was running)", False, False, "parked but running: marked only"),
+    ("dead", False, None, False, "demo: not parked (dead)", False, False, "not parked: left"),
+    ("dead", True, "end", False, "demo: demo is busy", False, True, "not running and busy: refused"),
+    ("live", True, "end", False, "demo: demo is busy", False, True, "running and busy: refused"),
+    ("dead", True, None, True, "demo: demo would come back in a terminal tab", False, True,
+     "tabs the default: never a tab, the person unparks it"),
+])
+def test_unpark_sessions_does_what_unpark_does(store, sid, coord, monkeypatch, launched, status, parked, op, tab,
+                                               said, launches, parked_after, desc):
+    monkeypatch.setattr(mcp_server.liveness, "status", lambda s, **kw: status)
+    if tab:
+        monkeypatch.setenv("WHEELHOUSE_RUNNER", "tab")
+    else:
+        monkeypatch.delenv("WHEELHOUSE_RUNNER", raising=False)
+    store.set_parked(sid, parked)
+    if op:
+        store.request(sid, op)
+    asked = said_by_person(store, coord, "unpark demo")
+    as_session(store, coord)
+    assert mcp_server.unpark_sessions(["demo"], asked).startswith(said), desc
+    assert [(r["id"], r["runner"]) for r in launched] == ([(sid, "sdk")] if launches else []), desc
+    assert bool(store.session(sid)["parked"]) == parked_after, desc
+
+
+def test_unpark_sessions_needs_the_persons_ask_and_never_itself(store, sid, coord, tmp_path, monkeypatch, launched):
+    monkeypatch.delenv("WHEELHOUSE_RUNNER")   # conftest's tab: hosted, as SDK mode's default
+    other = store.create_session(str(tmp_path), name="other")
+    monkeypatch.setattr(mcp_server.liveness, "status", lambda s, **kw: "dead")
+    store.set_parked(sid, True)
+    store.set_parked(other, True)
+    as_session(store, coord)
+    with pytest.raises(Exception, match="asking for this unpark; .* isn't one"):
+        mcp_server.unpark_sessions(["demo"], said_by_person(store, coord, kind=FROM_COORDINATOR))
+    asked = said_by_person(store, coord, "unpark demo and other")
+    for me in (COORDINATOR_NAME, coord, coord[:8]):
+        with pytest.raises(Exception, match="you can't unpark yourself"):
+            mcp_server.unpark_sessions(["demo", me], asked)
+    with pytest.raises(Exception, match="no other session named 'nobody'"):
+        mcp_server.unpark_sessions(["demo", "nobody"], asked)
+    assert launched == [] and store.session(sid)["parked"], "a bad name unparks nothing"
+    said = mcp_server.unpark_sessions(["demo", "other", sid], asked)
+    assert said.splitlines() == ["demo: unparked, starting again", "other: unparked, starting again"], said

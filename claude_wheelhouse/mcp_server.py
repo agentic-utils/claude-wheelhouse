@@ -14,9 +14,9 @@ from datetime import datetime
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from . import authcheck, docroots, fingerprint, hub, liveness, monitor, steps, transcript, watchdog
-from .store import (COORDINATOR, FROM_COORDINATOR, GONE_TEXT, OFFERS_RULE, PERMISSION_DECISIONS, Refused, SessionGone,
-                    Store, closable, family, is_coordinator, mcp_named, mcp_servers,
+from . import authcheck, docroots, features, fingerprint, hub, liveness, models, monitor, steps, transcript, watchdog
+from .store import (COORDINATOR, COORDINATOR_NAME, FROM_COORDINATOR, GONE_TEXT, OFFERS_RULE, PERMISSION_DECISIONS,
+                    Refused, SessionGone, Store, closable, family, is_coordinator, mcp_named, mcp_servers,
                     pinned, redacted, runner, standing, wheelhouse_item)
 
 HEARTBEAT_SECONDS = 30
@@ -654,6 +654,82 @@ def park_sessions(sessions: list[str], asked: int, compact: bool = False) -> str
     running one compact once parked, only if the person asked for that (never for a terminal
     tab's). One line per session."""
     return "\n".join(act_on(s, "park", compact) for s in targets(sessions, asked, "park"))
+
+
+NOT_TAB = "{name} would come back in a terminal tab: the person unparks it"
+
+
+def opener(sid: str, restore: bool = False, may_tab: bool = False, elsewhere: str | None = None):
+    """hub.open_session for the coordinator's launches, never a tab (#428), in SDK mode as its
+    host passed it on (Host.mcp_env)."""
+    return hub.open_session(_store, sid, features.sdk_enabled(), restore, may_tab, elsewhere)
+
+
+@coordinator_tool
+def create_session(name: str, directory: str, brief: str, asked: int, model: str = "", effort: str = "") -> str:
+    """Coordinator only. Start a new session the person asked for, as their New session dialog
+    does: in the wheelhouse (SDK-hosted), in directory, with brief as its first prompt. The
+    brief is the person's request in their own words, quoted, plus only the context the session
+    needs to act on it: nothing of your own about what it should cover or hand back. name: what
+    it is called in the session list, taken by no other session (in any case), never the
+    coordinator's. directory: an absolute path that exists; ~ is expanded. asked: the id of the
+    person's own message in your session that asked for this: its header says `(message N)`.
+    model and effort: only if the person said; the defaults otherwise. Says the new session's
+    name and id, and the brief it was sent, verbatim, to show the person."""
+    asked_by(asked, "new session")
+    name, brief = " ".join(name.split()), brief.strip()
+    if not name:
+        raise ValueError("name must say what the session is called: the person finds it by that name")
+    if name.lower() == COORDINATOR_NAME.lower():
+        raise ValueError(f"{COORDINATOR_NAME} is the coordinator's own name: choose another")
+    if not brief:
+        raise ValueError("brief must give the person's request: it is the session's first prompt")
+    cwd = os.path.expanduser(directory.strip())
+    if not os.path.isabs(cwd):
+        raise ValueError(f"directory must be an absolute path, such as ~/projects/repo, not {directory!r}")
+    if not os.path.isdir(cwd):
+        raise ValueError(f"no such directory: {cwd}")
+    cwd = os.path.normpath(cwd)
+    models.chosen(model or None, effort or None)   # ValueError naming the choices, before anything is made
+    done = hub.new_session(_store, features.sdk_enabled(), opener, cwd, name, "", brief, "sdk",
+                           model or None, effort or None, unique=True)
+    said = "; ".join(e.text for e in done.notices)
+    if done.sid is None:
+        raise ValueError(f"no session was made: {said}")
+    made = f"{name} ({done.sid[:8]}) in {cwd}"
+    head = f"started {made}" if done.ok else f"made {made}, but it didn't start: {said}"
+    return f"{head}\nits brief, as sent:\n{brief}"
+
+
+def unpark_one(s) -> str:
+    """unpark_sessions for one session, as the person's Unpark: one parked and not running comes
+    back where it left off, hosted; one parked but running (an old park) is only marked unparked."""
+    name = hub.display_name(s)
+    if not s["parked"]:
+        return f"{name}: not parked ({state_of(s)})"
+    try:
+        if liveness.status(s) in hub.RUNNING:
+            _store.check_busy(s["id"], "unpark")   # as Hub.unpark
+            _store.set_parked(s["id"], False)
+            return f"{name}: unparked (it was running)"
+        done = hub.relaunch(_store, s["id"], opener, may_tab=False, elsewhere=NOT_TAB.format(name=name))
+    except SessionGone:
+        return f"{name}: forgotten already"
+    except Refused as e:   # busy: an operation under way
+        return f"{name}: {e}"
+    said = "; ".join(e.text for e in done.notices)
+    return f"{name}: unparked, starting again" if done.ok else f"{name}: {said}"
+
+
+@coordinator_tool
+def unpark_sessions(sessions: list[str], asked: int) -> str:
+    """Coordinator only. Unpark other sessions the person asked you to unpark, as their Unpark
+    button does: each comes back where it left off, in the wheelhouse, and reads what was sent
+    to it meanwhile. Unpark one before you send to it: send and send_queue to a parked session
+    only wait. Only those the person named. sessions: each one's name or id. asked: the id of
+    the person's own message in your session that asked for this: its header says `(message
+    N)`. One line per session."""
+    return "\n".join(unpark_one(s) for s in targets(sessions, asked, "unpark"))
 
 
 @coordinator_tool

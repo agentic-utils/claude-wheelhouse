@@ -1,4 +1,4 @@
-<!-- fact sheet stamp: version 331, 2026-12-16T22:44:10Z, source 8fabcff33d0a7ab4 (make facts restamps it: AGENTS.md) -->
+<!-- fact sheet stamp: version 334, 2026-12-16T23:18:27Z, source 881749a3377b5a7d (make facts restamps it: AGENTS.md) -->
 # Wheelhouse fact sheet
 
 What the helper chat knows before any question. The guide below is written by hand; the
@@ -52,6 +52,7 @@ daemon running.
 - Asked to split a chained command: a dimmed permission row (SDK sessions only). A hosted session's Bash command chaining several commands with &&, ||, ; or a new line isn't put to the person at first: the wheelhouse asks the session to run them as separate calls, so each can match its own permission rule. The same command asked again is put to the person as usual; a pipe, a quoted or heredoc &&, or anything else isn't chained.
 - Permission dialog (SDK sessions only): the selected session's open permission, shown over the app after 2 seconds with no key pressed and nothing unsent in the box being typed in, oldest first ("1 of N"). Click, or Alt+Y Allow, Alt+W Always allow (only when Claude Code offers a rule), Alt+D Deny with an optional reason; Esc or Dismiss hides it until another session is selected. Enter and letters never answer it; another key the inbox has (Alt+I, Delete) dismisses it and acts as usual. Other sessions' permissions stay in the inbox only. A message sent to a session blocked on one shows `you · queued behind <ref>`.
 - The coordinator's permission questions (SDK sessions only): the Coordinator is told of every other session's permission prompt as it is raised and asks it as a question in its own inbox (allow, always when offered, or deny). Answering that question, or telling it in chat, has it answer the prompt as the buttons would; it never answers one the person hasn't, and closes its question once the prompt is answered elsewhere.
+- The coordinator's session controls (SDK sessions only): asked in chat, the Coordinator starts a new session in the wheelhouse ("spin me up a session to do X": a name no other session has, an existing directory, and the person's request quoted as its first prompt, the brief shown back to them) and unparks the sessions named, as Unpark does. Like close and park, it acts only on the person's own message asking for it.
 - Pin: an item kept through Delete, Ctrl+A, Ctrl+Delete and autocleanse.
 - Quiet (amber, a subagent's status): a running subagent with nothing new for 5 minutes and no
   tool call in flight (or past its call's own timeout plus a minute). Its session is told once

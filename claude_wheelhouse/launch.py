@@ -410,7 +410,7 @@ def open_host(store: Store, sid: str, notice: bool = True) -> None:
         subprocess.run([*liveness.DETACH, sys.executable, "-m", "claude_wheelhouse", "host", sid,
                         features.KEEPALIVE_FLAG, f"{features.keepalive_hours():g}", *steps.flag_args()],
                        cwd=session["cwd"], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                       env=clean_env(WHEELHOUSE_DB=str(store.path)), check=True)
+                       env=clean_env(WHEELHOUSE_DB=str(store.path), **features.sdk_env()), check=True)
     if notice and resuming:
         tell_joined(store, session)
 
