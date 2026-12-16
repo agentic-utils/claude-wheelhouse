@@ -540,8 +540,9 @@ def blocks(name: str, tab: str | None, recs: list[dict] | None, queued=(), full=
     on_way = held(recs or [], full)
     shown = Counter(on_way)   # one passed on as these were read is Claude Code's already: shown once, two the same twice
     for body, at in passed:   # a turn or a held line may carry several: each is in its text
-        if not any(body in e.text for e in said if e.who == "you" and (not e.at or e.at[:19] >= (at or "")[:19])) \
-                and not any(body in w for w in shown):   # held: shown already
+        its = flat(body)
+        if not any(its in flat(e.text) for e in said if e.who == "you" and (not e.at or e.at[:19] >= (at or "")[:19])) \
+                and not any(its in flat(w) for w in shown):   # held: shown already
             on_way.append(body)
     for body in sending:
         if shown[body]:
@@ -552,6 +553,12 @@ def blocks(name: str, tab: str | None, recs: list[dict] | None, queued=(), full=
     out += [("you", f"**you · {way}**\n\n{hard_breaks(body)}") for body in on_way]
     out += [("you", f"**you · queued**\n\n{hard_breaks(body)}") for body in queued]
     return out
+
+
+def flat(text: str) -> str:
+    """A message's text as it reads once delivered and read back (general_text): its line
+    breaks as the monitor splits them (\r\n among them), its ends stripped."""
+    return "\n".join(text.splitlines()).strip()
 
 
 def entry_block(e: Entry, label: str | None = None) -> tuple[str, str]:

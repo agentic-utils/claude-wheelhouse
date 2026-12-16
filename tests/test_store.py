@@ -1315,3 +1315,17 @@ def test_a_tabs_refusal_never_offers_interrupt(store, sid):
     store.start_compaction(sid, "auto", "compacting")   # its PreCompact hook
     with pytest.raises(Busy, match="^demo is compacting in its tab: send once it's done.$"):
         store.send(sid, "hi")
+
+
+def test_on_way_reads_the_unsent_and_the_lately_passed_on_together(store, sid):
+    """#429: one read, so a confirm between two never hides a message for a tick."""
+    store.post_item(sid, "task", "build it")
+    for body in ("old", "late", "unsent"):
+        store.send(sid, body)
+    store.send(sid, "on an item", "T1")
+    store.send(sid, "a notice", kind="notice")
+    store.confirm(store.claim(sid))
+    store.db.execute("UPDATE messages SET delivered_at = '2026-01-01T00:00:00+00:00' WHERE body IN ('old', 'a notice')")
+    store.db.execute("UPDATE messages SET delivered_at = NULL, claimed_at = NULL WHERE body = 'unsent'")
+    got = [(m["body"], m["delivered_at"] is None) for m in store.on_way(sid, "2026-06-01T00:00:00+00:00")]
+    assert got == [("late", False), ("unsent", True)]

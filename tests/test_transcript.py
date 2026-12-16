@@ -530,3 +530,22 @@ EARLY, LATE = "2026-10-07T20:00:00.000Z", "2026-10-07T22:00:00.000Z"
 def test_stage_lines_show_with_the_span_they_are_in(older, stages, expected, desc):
     got = transcript.blocks("demo", None, [user("p")], stages=stages, older=older)[1:]
     assert [md.split("\n\n")[-1] for _, md in got] == expected, desc
+
+
+@pytest.mark.parametrize("body, via, desc", [
+    ("hi there \n", "host", "trailing whitespace, as the host's turn has it stripped"),
+    ("one\r\ntwo", "host", "CRLF in a host's turn"),
+    ("hi there \n", "monitor", "trailing newline the monitor's line drops"),
+    ("one\r\ntwo\n\nthree", "monitor", "CRLF and a blank line through the monitor's line"),
+    ("ship it", "monitor", "plain"),
+])
+def test_a_message_passed_on_is_matched_as_it_reads_back(body, via, desc):
+    """#429: once the transcript shows a passed-on message, it shows once, as said, never
+    sending too, whatever the delivery did to its whitespace."""
+    from claude_wheelhouse import host, monitor
+    m = {"id": 7, "item_ref": None, "author": "person", "body": body, "kind": None}
+    text = host.format_turn([m], "doug") if via == "host" else event(monitor.format_batch([m], person="doug")[0])
+    rec = user(text) if via == "host" else notification(text)
+    got = transcript.blocks("demo", None, [rec], passed=((body, "2026-10-07T21:29:59.000000+00:00"),))
+    heads = [md.split("\n\n", 1)[0] for who, md in got if who == "you"]
+    assert heads == [f"**you** · {AT[11:16]}Z"], desc

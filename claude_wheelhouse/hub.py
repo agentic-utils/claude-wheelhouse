@@ -2293,11 +2293,11 @@ class Hub:
         # the coordinator's marked as transcript.general_text marks them, so the two match (#413)
         queued = tuple(transcript.marked(m["body"], m["kind"]) for m in self.store.drafts(sid) if m["item_ref"] is None)
         # sent, not yet passed on: the wheelhouse's own notices aren't the person's words
-        sending = tuple(transcript.marked(m["body"], m["kind"]) for m in self.store.pending(sid)
-                        if m["item_ref"] is None and m["kind"] != "notice")
-        # passed on lately: sending still, until its transcript shows them (#429)
+        # and passed on lately: sending still, until its transcript shows them (#429); read once
         since = (datetime.now(timezone.utc) - timedelta(seconds=PASSED_HOLD)).isoformat(timespec="seconds")
-        passed = tuple((transcript.marked(m["body"], m["kind"]), m["claimed_at"]) for m in self.store.passed(sid, since))
+        way = self.store.on_way(sid, since)
+        sending = tuple(transcript.marked(m["body"], m["kind"]) for m in way if m["delivered_at"] is None)
+        passed = tuple((transcript.marked(m["body"], m["kind"]), m["claimed_at"]) for m in way if m["delivered_at"])
         tab = None if runner(s) == "sdk" and not s["shell"] else launch.tab_title(s)
         stages = compaction_entries(self.store.stages(sid), compacting_now(s)) + crash_entries(self.store.crashes(sid))
         behind = None if tab else self.store.blocked_on(sid)   # its turn held up by a call waiting on the person (#423)
