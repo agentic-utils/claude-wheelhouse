@@ -2834,6 +2834,16 @@ class Store:
             "SELECT * FROM messages WHERE session_id = ? AND delivered_at IS NULL AND draft = 0 ORDER BY id", (sid,)
         )
 
+    def on_way(self, sid: str, since: str) -> list[sqlite3.Row]:
+        """The person's general messages on their way to the session, oldest first, in one read
+        so a confirm between two never hides one: those sent and not yet passed on
+        (delivered_at NULL), and those passed on since then, still sending in its conversation
+        until its transcript shows them (#429). The wheelhouse's notices aren't the person's."""
+        return self._all(
+            "SELECT * FROM messages WHERE session_id = ? AND author = 'person' AND item_ref IS NULL AND draft = 0 "
+            "AND coalesce(kind, '') != 'notice' AND (delivered_at IS NULL "
+            "OR (claimed_at IS NOT NULL AND delivered_at >= ?)) ORDER BY id", (sid, since))
+
     def claim(self, sid: str, item_ref: str | None = None, mcp: str = "skip") -> list[sqlite3.Row]:
         """Claim undelivered messages in one transaction, so the monitor and get_input()
         never both hand Claude the same one. The claimer confirms or releases them; a claim

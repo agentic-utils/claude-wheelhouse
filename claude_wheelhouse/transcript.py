@@ -48,8 +48,10 @@ WHEELHOUSE_TOOL = re.compile(r"^mcp__(?:.*_)?wheelhouse__")
 # with blocks split by " ‖ " and each message's newlines flattened to " ⏎ ".
 # One the coordinator sent for the person (#413) says "from coordinator for <person>"; a batch
 # mixing theirs and the person's has no sender in its head, and one before each block instead.
+# The coordinator's host gives each of the person's own its id, "(general) (message 7):"
+# (host.format_turn's ids, #416): its prompts are the person's words all the same (#429).
 BATCH = re.compile(r"\[wheelhouse\] (?:from (coordinator for )?\S+, )?\d+ answers: ")
-FROM = re.compile(r"(?:(?:\[wheelhouse\] )?from (coordinator for )?\S+ )?(on \S+|\(general\)):\s")
+FROM = re.compile(r"(?:(?:\[wheelhouse\] )?from (coordinator for )?\S+ )?(on \S+|\(general\))(?: \(message \d+\))?:\s")
 # heads a general message the coordinator sent, in the conversation, so the person tells it from their own
 COORDINATOR_MARK = "_from the coordinator, for you_\n\n"
 
@@ -495,7 +497,7 @@ def _hhmm(at: str) -> str:
 
 def blocks(name: str, tab: str | None, recs: list[dict] | None, queued=(), full=None,
            sending=(), stages=(), older: bool = False, beyond: str | None = None,
-           behind: str | None = None) -> list[tuple[str, str]]:
+           behind: str | None = None, passed=()) -> list[tuple[str, str]]:
     """The conversation as (who, markdown) blocks, then the person's general messages on
     their way: sent, but not yet taken up by the session, Claude Code holding them (held)
     or the wheelhouse not yet passing them on (sending); then those still queued for it.
@@ -509,7 +511,10 @@ def blocks(name: str, tab: str | None, recs: list[dict] | None, queued=(), full=
     left out with the turns around it: a compaction's lines show with the span they're in.
     beyond: recs are as far back as it's read (MAX_OLDER), with more before them in this file
     (BEYOND), never read here. behind: the ref of a permission or question the session's turn
-    waits on (#423): the messages on their way are queued behind it, not sending."""
+    waits on (#423): the messages on their way are queued behind it, not sending. passed: the
+    person's general messages the wheelhouse passed on lately, as (text, when claimed): each
+    sending still until the transcript shows it, held or said since, so a message sent stays
+    in place and only its status changes (#429)."""
     where = (f"_Tab: **{tab}**. Permission prompts and slash commands need that tab._" if tab else
              "_Runs in the wheelhouse: its permission prompts and questions come to the inbox. "
              "Shell opens it in a terminal tab._")
@@ -534,6 +539,11 @@ def blocks(name: str, tab: str | None, recs: list[dict] | None, queued=(), full=
     out += [entry_block(e) for e in said]
     on_way = held(recs or [], full)
     shown = Counter(on_way)   # one passed on as these were read is Claude Code's already: shown once, two the same twice
+    for body, at in passed:   # a turn or a held line may carry several: each is in its text
+        its = flat(body)
+        if not any(its in flat(e.text) for e in said if e.who == "you" and (not e.at or e.at[:19] >= (at or "")[:19])) \
+                and not any(its in flat(w) for w in shown):   # held: shown already
+            on_way.append(body)
     for body in sending:
         if shown[body]:
             shown[body] -= 1
@@ -543,6 +553,12 @@ def blocks(name: str, tab: str | None, recs: list[dict] | None, queued=(), full=
     out += [("you", f"**you · {way}**\n\n{hard_breaks(body)}") for body in on_way]
     out += [("you", f"**you · queued**\n\n{hard_breaks(body)}") for body in queued]
     return out
+
+
+def flat(text: str) -> str:
+    """A message's text as it reads once delivered and read back (general_text): its line
+    breaks as the monitor splits them (\r\n among them), its ends stripped."""
+    return "\n".join(text.splitlines()).strip()
 
 
 def entry_block(e: Entry, label: str | None = None) -> tuple[str, str]:

@@ -401,7 +401,8 @@ def test_get_input_and_read_item_say_the_coordinator_sent_it(store, sid, coord, 
 ])
 def test_the_conversation_marks_the_coordinators_words(kinds, marked, desc):
     msgs = [{"id": i, "item_ref": None, "body": f"m{i}", "kind": k} for i, k in enumerate(kinds)]
-    for text in (monitor.format_batch(msgs, person="doug")[0], host.format_turn(msgs, person="doug")):
+    for text in (monitor.format_batch(msgs, person="doug")[0], host.format_turn(msgs, person="doug"),
+                 host.format_turn(msgs, person="doug", ids=True)):   # the coordinator's host: ids (#429)
         said = transcript.general_text(text)
         assert said == "\n\n".join(transcript.marked(f"m{i}", FROM_COORDINATOR if m else None)
                                    for i, m in enumerate(marked)), f"{desc}: {text!r}"

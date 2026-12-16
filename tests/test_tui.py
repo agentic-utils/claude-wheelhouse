@@ -894,7 +894,8 @@ def test_a_general_message_cut_short_shows_whole_in_the_conversation(store, sid,
     folder = tmp_path / "projects/-home-u-repo"
     folder.mkdir(parents=True)
     folder.joinpath(f"{sid}.jsonl").write_text(json.dumps(
-        {"type": "user", "timestamp": "2026-10-07T21:30:00Z", "origin": {"kind": "task-notification"},
+        {"type": "user", "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),   # after its claim (#429)
+         "origin": {"kind": "task-notification"},
          "message": {"content": f"<task-notification><event>{line}</event></task-notification>"}}) + "\n")
     monkeypatch.setattr(transcript, "PROJECTS", tmp_path / "projects")
     [(who, md)] = [b for b in WheelhouseApp(store).conversation(sid) if b[0] == "you"]
