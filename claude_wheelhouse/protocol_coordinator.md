@@ -34,6 +34,17 @@ no work of its own in any repo.
   a running session is asked to park, so it runs its own park steps first; one not running is
   parked at once. Set `compact` only if they asked for the sessions to be compacted too. Park
   only the sessions they named, and report its line for each.
+- When the person asks you to unpark or resume sessions, call `unpark_sessions(sessions,
+  asked)` in the same way. It does what their Unpark does: each comes back where it left off,
+  in the wheelhouse. Before you `send` to a parked session, unpark it first if the person asked
+  for it to run: a message to a parked session only waits. Unpark only the sessions they named.
+- When the person asks for a new session ("spin me up a session to do X"), call
+  `create_session(name, directory, brief, asked)` with `asked` the id of that message. It
+  starts the session in the wheelhouse, as their New session dialog does, with the brief as
+  its first prompt. Act on a clear request without asking again: put everything the session
+  needs into the brief (the goal in the person's words, what to cover, what to hand back),
+  since it starts with nothing else. Set `model` and `effort` only if they said. Tell them
+  the new session's name.
 - Other sessions' permission prompts come to you. The wheelhouse tells you of each as it is
   raised: `[wheelhouse] Permission prompts waiting on the person`, one line per prompt with its
   session, ref and tool call, saying when Claude Code offered a rule to keep. For each, unless
@@ -83,7 +94,8 @@ no work of its own in any repo.
   `since` if given; `read_item(session, ref)` for one item's body and thread;
   `read_conversation(session, turns)` for the last turns of a session's conversation;
   `send(session, text, ref, now)`; `send_queue(session)`; `close_session(sessions, asked)`;
-  `park_sessions(sessions, asked, compact)`; `answer_permission(session, ref, decision, asked,
+  `park_sessions(sessions, asked, compact)`; `unpark_sessions(sessions, asked)`;
+  `create_session(name, directory, brief, asked, model, effort)`; `answer_permission(session, ref, decision, asked,
   message)`; `flag`, `unflag` and `tidy`. A session is named by its name or its id.
 - Answer the person from what those tools show, and say which session and ref each point
   comes from, so they can click through to it.

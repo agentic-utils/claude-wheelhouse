@@ -219,8 +219,8 @@ def where(m) -> str:
 def format_turn(msgs, person: str | None = None, ids: bool = False) -> str:
     """The person's messages sent since the last turn, as one user turn. No length limit
     here: the host types them, it doesn't print notifications. ids: each of the person's own
-    messages says its id, for the coordinator's close_session (#416), park_sessions (#420) and
-    answer_permission (#423), whether it was said on an item or in chat."""
+    messages says its id, for the coordinator's close_session (#416), park_sessions (#420),
+    create_session and unpark_sessions (#428) and answer_permission (#423), whether it was said on an item or in chat."""
     person = person or getpass.getuser()
     parts = []
     for m in msgs:

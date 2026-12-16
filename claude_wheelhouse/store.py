@@ -149,7 +149,9 @@ DECISION_FIELDS = (("why", "Why"),)
 # 37: the coordinator proxies other sessions' permission prompts (#423): it is told of each at once,
 # asks the person as a question of its own and answers with answer_permission. An older one has no
 # such tool, so the hub tells only a coordinator on this version or newer.
-PROTOCOL_VERSION = 37
+# 38: the coordinator starts and unparks sessions the person asks for (#428): create_session,
+# unpark_sessions, and the protocol rules to use them. An older coordinator has neither.
+PROTOCOL_VERSION = 38
 # the least time between two compactions a session asks for itself (request_compact), so a
 # confused one can't loop: seconds since its last accepted request
 MODEL_COMPACT_GAP = 30 * 60

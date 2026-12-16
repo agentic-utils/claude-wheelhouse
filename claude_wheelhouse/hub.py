@@ -117,6 +117,66 @@ def force(store: Store, sid: str, what: str, stop: Callable | None = None) -> "D
     return Done()
 
 
+def open_session(store: Store, sid: str, sdk: bool, restore: bool = False, may_tab: bool = True,
+                 elsewhere: str | None = None) -> "Done":
+    """Hub.open_session, for a caller with no hub: the coordinator's create_session and
+    unpark_sessions (#428). Launch a session the way it runs, a host or a tab; a restore the
+    way new sessions run now (launch.restore_runner). may_tab false: a tab is refused
+    (launch.NotHere) and said as a warning, its own words or elsewhere."""
+    try:
+        if restore:
+            launch.restore_session(store, sid, sdk=sdk, may_tab=may_tab)
+        else:
+            launch.open_session(store, sid, may_tab)
+    except launch.NotHere as e:
+        store.fail_launch(sid)
+        return Done(False).say(elsewhere or str(e), "warning")
+    except Exception as e:   # already running, wt.exe missing...
+        store.fail_launch(sid)
+        return Done(False).say(str(e), "error")
+    return Done()
+
+
+def new_session(store: Store, sdk: bool, opener: Callable, cwd: str, name: str, ticket: str, brief: str,
+                runner: str, model: str | None = None, effort: str | None = None, role: str | None = None) -> "Done":
+    """Hub.new_session, for a caller with no hub (the coordinator's create_session, #428): a new
+    session, launched by opener (sid: Done, as Hub.open_session). Its model and effort as
+    given, else the defaults (models.chosen): stored either way, so every launch of it passes
+    them. A host only in SDK mode (sdk): out of it, runner sdk is refused before anything is
+    created. role COORDINATOR (#413): the coordinator, always a host's, and refused while there is one."""
+    if runner == "sdk" and not sdk:
+        return Done(False).say("a new session runs in a tab", "error")
+    if role == COORDINATOR and runner != "sdk":
+        return Done(False).say("a coordinator runs in the wheelhouse, not a tab", "error")
+    model, effort = models.chosen(model, effort)
+    try:
+        sid = store.create_session(cwd, name=name, ticket=ticket, brief=brief, runner=runner, model=model,
+                                   effort=effort, role=role)
+    except ValueError as e:   # a second coordinator, a role unknown
+        return Done(False).say(str(e), "error")
+    done = opener(sid)
+    done.sid = sid
+    return done
+
+
+def relaunch(store: Store, sid: str, opener: Callable, may_tab: bool = True, elsewhere: str | None = None,
+             own: bool = False) -> "Done":
+    """Hub.relaunch, for a caller with no hub (the coordinator's unpark_sessions, #428): an
+    Available or Parked session brought back where it left off, and unparked (Relaunch,
+    Unpark), launched by opener (as Hub.open_session, restore). Whether it was. Refused while
+    busy (#249), but a Relaunch's own (own)."""
+    if not own:
+        try:
+            store.check_busy(sid, "relaunch")
+        except Refused as e:
+            return Done(False).say(str(e), "warning")
+    done = opener(sid, restore=True, may_tab=may_tab, elsewhere=elsewhere)
+    if done.ok:
+        store.set_parked(sid, False)
+        done.say("relaunching")
+    return done
+
+
 def close_item(store: Store, sid: str, ref: str, closed: bool, status: str | None = None) -> "Done":
     """Hub.close, for a caller with no hub: the coordinator's tidy (#413) closes as Delete does."""
     item = store.item(sid, ref)
@@ -852,35 +912,13 @@ class Hub:
     # launching and Relaunch
 
     def open_session(self, sid: str, restore: bool = False, may_tab: bool = True, elsewhere: str | None = None) -> Done:
-        """Launch a session the way it runs, a host or a tab; a restore the way new sessions
-        run now (launch.restore_runner). may_tab false: asked for by another machine, so a
-        tab is refused (launch.NotHere) and said as a warning, its own words or elsewhere."""
-        try:
-            if restore:
-                launch.restore_session(self.store, sid, sdk=self.sdk, may_tab=may_tab)
-            else:
-                launch.open_session(self.store, sid, may_tab)
-        except launch.NotHere as e:
-            self.store.fail_launch(sid)
-            return Done(False).say(elsewhere or str(e), "warning")
-        except Exception as e:   # already running, wt.exe missing...
-            self.store.fail_launch(sid)
-            return Done(False).say(str(e), "error")
-        return Done()
+        """Launch a session the way it runs, a host or a tab (open_session, by this hub's SDK mode)."""
+        return open_session(self.store, sid, self.sdk, restore, may_tab, elsewhere)
 
     def relaunch(self, sid: str, may_tab: bool = True, elsewhere: str | None = None, own: bool = False) -> Done:
         """An Available or Parked session brought back where it left off, and unparked (Relaunch,
-        Unpark). Whether it was. Refused while busy (#249), but a Relaunch's own (own)."""
-        if not own:
-            try:
-                self.store.check_busy(sid, "relaunch")
-            except Refused as e:
-                return Done(False).say(str(e), "warning")
-        done = self.open_session(sid, restore=True, may_tab=may_tab, elsewhere=elsewhere)
-        if done.ok:
-            self.store.set_parked(sid, False)
-            done.say("relaunching")
-        return done
+        Unpark): relaunch, through this hub's open_session. Whether it was."""
+        return relaunch(self.store, sid, self.open_session, may_tab, elsewhere, own)
 
     @refusable
     def wake_and_send(self, sid: str, item_ref: str | None = None, text: str | None = None,
@@ -1284,23 +1322,8 @@ class Hub:
 
     def new_session(self, cwd: str, name: str, ticket: str, brief: str, runner: str, model: str | None = None,
                     effort: str | None = None, role: str | None = None) -> Done:
-        """A new session, launched. Its model and effort as given, else the defaults
-        (models.chosen): stored either way, so every launch of it passes them. A host only in
-        SDK mode (features.py): out of it, runner sdk is refused before anything is created.
-        role COORDINATOR (#413): the coordinator, always a host's, and refused while there is one."""
-        if runner == "sdk" and not self.sdk:
-            return Done(False).say("a new session runs in a tab", "error")
-        if role == COORDINATOR and runner != "sdk":
-            return Done(False).say("a coordinator runs in the wheelhouse, not a tab", "error")
-        model, effort = models.chosen(model, effort)
-        try:
-            sid = self.store.create_session(cwd, name=name, ticket=ticket, brief=brief, runner=runner, model=model,
-                                            effort=effort, role=role)
-        except ValueError as e:   # a second coordinator, a role unknown
-            return Done(False).say(str(e), "error")
-        done = self.open_session(sid)
-        done.sid = sid
-        return done
+        """A new session, launched (new_session, through this hub's open_session and SDK mode)."""
+        return new_session(self.store, self.sdk, self.open_session, cwd, name, ticket, brief, runner, model, effort, role)
 
     def keep_coordinator(self, at: float | None = None) -> Done | None:
         """In SDK mode, a coordinator started when there is none (#420): hosted, from the home

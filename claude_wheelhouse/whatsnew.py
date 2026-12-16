@@ -465,6 +465,10 @@ FEATURES: tuple[Feature, ...] = (
             note="The coordinator asks you other sessions' permission prompts as questions in its inbox, and "
                  "answers each as your buttons would once you answer it there or say so in chat. It never "
                  "answers one you haven't, and closes its question when you answer the prompt elsewhere."),
+    Feature("coordinator-sessions", UNRELEASED, ADVANCED, when="sdk",
+            note="Ask the coordinator for a new session (\"spin me up a session to do X\") and it starts one in "
+                 "the wheelhouse, in the directory you name, with a brief as its first prompt. It also unparks the "
+                 "sessions you ask it to, as Unpark does."),
 )
 
 
