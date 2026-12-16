@@ -27,7 +27,7 @@ import sqlite3
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -212,6 +212,10 @@ IDLE_LINES = ("idle", "error", "interrupted")
 # how long a conversation's pages before its last are kept after the last ask for them, so
 # two apps, one scrolled back and one at its end, don't read them again turn about (#347)
 DEEP_HOLD = 60.0
+# how long a message passed on to a session still shows as sending in its conversation, at
+# most, while its transcript doesn't yet show it (#429): Claude Code writes it there a moment
+# after it's passed on, and it's shown in place then, never gone in between
+PASSED_HOLD = 120
 
 
 def short(sid: str) -> str:
@@ -2291,15 +2295,18 @@ class Hub:
         # sent, not yet passed on: the wheelhouse's own notices aren't the person's words
         sending = tuple(transcript.marked(m["body"], m["kind"]) for m in self.store.pending(sid)
                         if m["item_ref"] is None and m["kind"] != "notice")
+        # passed on lately: sending still, until its transcript shows them (#429)
+        since = (datetime.now(timezone.utc) - timedelta(seconds=PASSED_HOLD)).isoformat(timespec="seconds")
+        passed = tuple((transcript.marked(m["body"], m["kind"]), m["claimed_at"]) for m in self.store.passed(sid, since))
         tab = None if runner(s) == "sdk" and not s["shell"] else launch.tab_title(s)
         stages = compaction_entries(self.store.stages(sid), compacting_now(s)) + crash_entries(self.store.crashes(sid))
         behind = None if tab else self.store.blocked_on(sid)   # its turn held up by a call waiting on the person (#423)
-        key = (s["name"] or short(sid), tab, follower.seen, depth, queued, sending, tuple(stages), behind)
+        key = (s["name"] or short(sid), tab, follower.seen, depth, queued, sending, tuple(stages), behind, passed)
         if follower.blocks_key != key:   # parsed once per change, not on every refresh tick
             more, capped = follower.more(depth), depth >= transcript.MAX_OLDER   # read back no further there
             follower.blocks_key, follower.blocks = key, transcript.blocks(
                 *key[:2], follower.view(depth), queued, functools.partial(self.sent, sid), sending, tuple(stages),
-                more and not capped, str(follower.path) if more and capped else None, behind=behind)
+                more and not capped, str(follower.path) if more and capped else None, behind=behind, passed=passed)
         return follower.blocks
 
     def older(self, sid: str) -> None:

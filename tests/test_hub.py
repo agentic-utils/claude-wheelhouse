@@ -334,6 +334,52 @@ def test_a_general_message_shows_from_queued_to_taken(hub, store, sid, projects)
     assert mine() == [["**you**", "ship it"]], "taken up mid-turn: the person's words"
 
 
+def _now(**back) -> str:
+    return (datetime.now(timezone.utc) - hub_mod.timedelta(**back)).isoformat(timespec="milliseconds")
+
+
+@pytest.mark.parametrize("ids, shows, desc", [
+    (False, "turn", "a session's turn: in place, its time for sending"),
+    (True, "turn", "the coordinator's turn, each message saying its id (#429)"),
+    (False, "enqueue", "held by Claude Code: sending still"),
+    (False, "earlier", "the same words said before it was sent don't stand in for it"),
+    (False, "stale", "never shown by the transcript: let go after PASSED_HOLD"),
+])
+def test_a_message_passed_on_stays_until_the_transcript_shows_it(hub, store, sid, projects, ids, shows, desc):
+    """#429: passed on (delivered), it shows as sending until Claude Code has written it to the
+    transcript, never gone in between; then as the person's words, with their time."""
+    path = projects / "projects" / "demo" / f"{sid}.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("")
+
+    def write(*recs):
+        with path.open("a") as f:
+            f.writelines(json.dumps(r) + "\n" for r in recs)
+
+    def mine():
+        return [md.split("\n\n", 1) for who, md in hub.conversation(sid) if who == "you"]
+
+    store.queue(sid, "ship it")
+    store.dispatch(sid)
+    claimed = store.claim(sid)
+    store.confirm(claimed)
+    assert mine() == [["**you · sending**", "ship it"]], f"{desc}: passed on, not yet written"
+    turn = host_mod.format_turn(claimed, "doug", ids=ids)
+    if shows == "turn":
+        at = _now()
+        write({"type": "user", "timestamp": at, "message": {"role": "user", "content": turn}})
+        assert mine() == [[f"**you** · {at[11:16]}Z", "ship it"]], desc
+    elif shows == "enqueue":
+        write({"type": "queue-operation", "operation": "enqueue", "timestamp": _now(), "content": turn})
+        assert mine() == [["**you · sending**", "ship it"]], desc
+    elif shows == "earlier":
+        write({"type": "user", "timestamp": _now(minutes=5), "message": {"role": "user", "content": turn}})
+        assert [head for head, _ in mine()][-1] == "**you · sending**", desc
+    else:
+        store.db.execute("UPDATE messages SET delivered_at = ?", (_now(seconds=hub_mod.PASSED_HOLD + 1)[:19] + "+00:00",))
+        assert mine() == [], desc
+
+
 def test_usage_is_asked_every_five_minutes(hub, monkeypatch):
     now, groups = [1000.0], []
     monkeypatch.setattr(hub_mod.time, "time", lambda: now[0])

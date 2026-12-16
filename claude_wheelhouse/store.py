@@ -2834,6 +2834,14 @@ class Store:
             "SELECT * FROM messages WHERE session_id = ? AND delivered_at IS NULL AND draft = 0 ORDER BY id", (sid,)
         )
 
+    def passed(self, sid: str, since: str) -> list[sqlite3.Row]:
+        """The person's general messages passed on to the session since then (delivered_at),
+        oldest first: still sending in its conversation until its transcript shows them (#429)."""
+        return self._all(
+            "SELECT * FROM messages WHERE session_id = ? AND author = 'person' AND item_ref IS NULL AND draft = 0 "
+            "AND claimed_at IS NOT NULL AND delivered_at >= ? AND coalesce(kind, '') != 'notice' ORDER BY id",
+            (sid, since))
+
     def claim(self, sid: str, item_ref: str | None = None, mcp: str = "skip") -> list[sqlite3.Row]:
         """Claim undelivered messages in one transaction, so the monitor and get_input()
         never both hand Claude the same one. The claimer confirms or releases them; a claim
