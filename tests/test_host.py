@@ -794,17 +794,19 @@ def test_run_stops(store, sid, monkeypatch, ending, activity, desc):
 
 
 
-@pytest.mark.parametrize("hours, steps_given, desc", [
-    (None, [], "nothing given: the default keepalive, no step"),
-    ("2.5", ["{event}.{sw}=off"], "the host's flags: handed on to its MCP server"),
+@pytest.mark.parametrize("hours, steps_given, sdk, desc", [
+    (None, [], False, "nothing given: the default keepalive, no step, SDK mode off"),
+    ("2.5", ["{event}.{sw}=off"], True, "the host's flags and SDK mode: handed on to its MCP server"),
 ])
-def test_options_hand_the_hosts_flags_to_its_mcp_server(host, sid, monkeypatch, hours, steps_given, desc):
+def test_options_hand_the_hosts_flags_to_its_mcp_server(host, sid, monkeypatch, hours, steps_given, sdk, desc):
     """The coordinator's MCP server starts hosts (#428): it reads the keepalive and --step
     values the daemon gave this host from the environment the host hands it."""
     event = next(iter(steps.EVENTS))
     sw = steps.switches(event)[0]
     monkeypatch.setattr(steps, "_flags", {})
     monkeypatch.delenv("WHEELHOUSE_KEEPALIVE_HOURS", raising=False)
+    monkeypatch.delenv("WHEELHOUSE_ENABLE_SDK", raising=False)
+    monkeypatch.setattr(features, "_flag", sdk)   # as --enable-sdk, or open_host's environment, gave it
     if hours:
         features.set_keepalive_hours(hours)
     steps.set_flags([v.format(event=event, sw=sw) for v in steps_given])
@@ -812,12 +814,15 @@ def test_options_hand_the_hosts_flags_to_its_mcp_server(host, sid, monkeypatch, 
     assert env["WHEELHOUSE_KEEPALIVE_HOURS"] == (hours or f"{features.KEEPALIVE_HOURS:g}"), desc
     assert {k: v for k, v in env.items() if k.startswith("WHEELHOUSE_STEP_")} == (
         {f"WHEELHOUSE_{steps.env_key(event, sw)}": "off"} if steps_given else {}), desc
+    assert env["WHEELHOUSE_ENABLE_SDK"] == str(sdk).lower(), desc
     monkeypatch.setattr(features, "_keepalive_hours", None)   # the MCP server: no flags, only this environment
+    monkeypatch.setattr(features, "_flag", False)
     monkeypatch.setattr(steps, "_flags", {})
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     assert features.keepalive_hours() == float(hours or features.KEEPALIVE_HOURS), desc
     assert (steps.fixed(event, sw) or (None,))[0] is (False if steps_given else None), desc
+    assert features.sdk_enabled() == sdk, desc
 
 def test_options_take_a_long_stream_message(store, sid):
     assert Host(store, sid, client_factory=FakeClient).options(False).max_buffer_size == 64 * 1024 * 1024
@@ -902,6 +907,7 @@ def test_open_host_detaches(store, sid, monkeypatch, resuming, desc):
     detach = launch.liveness.DETACH
     assert argv[:len(detach)] == detach and argv[-4:] == ["host", sid, "--keepalive-hours", "2.5"], desc
     assert kw["check"] and kw["stdin"] is launch.subprocess.DEVNULL, desc
+    assert kw["env"]["WHEELHOUSE_ENABLE_SDK"] == str(features.sdk_enabled()).lower(), f"{desc}: SDK mode passed on"
     log = store.path.parent / "hosts" / f"{sid}.log"
     assert ("resume" if resuming else "new") in log.read_text(), desc
     assert any(m["kind"] == "notice" for m in store.pending(sid)) == resuming, desc

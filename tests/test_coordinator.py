@@ -632,8 +632,9 @@ def test_answer_permission_never_its_own(store, sid, coord):
 
 
 @pytest.fixture
-def launched(monkeypatch):
-    """Every launch a test asks for, as the session's row then: nothing real starts."""
+def launched(monkeypatch, sdk_on):
+    """Every launch a test asks for, as the session's row then: nothing real starts. SDK mode
+    on, as the coordinator's host passes it on."""
     rows = []
     monkeypatch.setattr(launch, "open_session", lambda s, i, may_tab=True: rows.append(s.session(i)))
     return rows
@@ -651,11 +652,15 @@ def launched(monkeypatch):
     ({"effort": "huge"}, "coord", None, "effort must be one of", "an effort models.py doesn't know"),
     ({}, "coord", FROM_COORDINATOR, "isn't one", "not the person's own words"),
     ({}, "demo", None, "isn't one", "a message in another session"),
+    ({}, "coord", "sdk off", "a new session runs in a tab", "SDK mode off, as the host passed it on"),
 ])
 def test_create_session_refuses(store, sid, coord, tmp_path, monkeypatch, launched, args, whose, kind, refused,
                                 desc):
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / "proj").mkdir()
+    if kind == "sdk off":
+        monkeypatch.setattr(features, "_flag", False)
+        kind = None
     asked = said_by_person(store, coord if whose == "coord" else sid, "spin me up a session", kind=kind)
     as_session(store, coord)
     call = {"name": "gws", "directory": "~/proj", "brief": "look into it", "asked": asked, **args}

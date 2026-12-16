@@ -14,7 +14,7 @@ from datetime import datetime
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from . import authcheck, docroots, fingerprint, hub, liveness, models, monitor, steps, transcript, watchdog
+from . import authcheck, docroots, features, fingerprint, hub, liveness, models, monitor, steps, transcript, watchdog
 from .store import (COORDINATOR, COORDINATOR_NAME, FROM_COORDINATOR, GONE_TEXT, OFFERS_RULE, PERMISSION_DECISIONS,
                     Refused, SessionGone, Store, closable, family, is_coordinator, mcp_named, mcp_servers,
                     pinned, redacted, runner, standing, wheelhouse_item)
@@ -656,16 +656,13 @@ def park_sessions(sessions: list[str], asked: int, compact: bool = False) -> str
     return "\n".join(act_on(s, "park", compact) for s in targets(sessions, asked, "park"))
 
 
-# The coordinator runs only in SDK mode (it is always a host's, #413), so a launch it asks for
-# is in SDK mode too. Its MCP server can't read the mode itself: --enable-sdk reaches the
-# daemon, never a host or what the host starts (Host.nudge_compact says the same)
-COORDINATOR_SDK = True
 NOT_TAB = "{name} would come back in a terminal tab: the person unparks it"
 
 
 def opener(sid: str, restore: bool = False, may_tab: bool = False, elsewhere: str | None = None):
-    """hub.open_session for the coordinator's launches: hosted, never a tab (#428)."""
-    return hub.open_session(_store, sid, COORDINATOR_SDK, restore, may_tab, elsewhere)
+    """hub.open_session for the coordinator's launches, never a tab (#428), in SDK mode as its
+    host passed it on (Host.mcp_env)."""
+    return hub.open_session(_store, sid, features.sdk_enabled(), restore, may_tab, elsewhere)
 
 
 @coordinator_tool
@@ -694,7 +691,7 @@ def create_session(name: str, directory: str, brief: str, asked: int, model: str
         raise ValueError(f"no such directory: {cwd}")
     cwd = os.path.normpath(cwd)
     models.chosen(model or None, effort or None)   # ValueError naming the choices, before anything is made
-    done = hub.new_session(_store, COORDINATOR_SDK, opener, cwd, name, "", brief, "sdk",
+    done = hub.new_session(_store, features.sdk_enabled(), opener, cwd, name, "", brief, "sdk",
                            model or None, effort or None, unique=True)
     said = "; ".join(e.text for e in done.notices)
     if done.sid is None:
@@ -702,6 +699,7 @@ def create_session(name: str, directory: str, brief: str, asked: int, model: str
     made = f"{name} ({done.sid[:8]}) in {cwd}"
     head = f"started {made}" if done.ok else f"made {made}, but it didn't start: {said}"
     return f"{head}\nits brief, as sent:\n{brief}"
+
 
 def unpark_one(s) -> str:
     """unpark_sessions for one session, as the person's Unpark: one parked and not running comes
