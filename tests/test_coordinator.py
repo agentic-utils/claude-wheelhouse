@@ -812,9 +812,14 @@ BIG = hub.COMPACT_FIRST_TOKENS + 50_000
      "the person chose compact first"),
     (BIG, False, "demo: stopping its host, then starting it again", True, False, "the person chose relaunch now"),
     (1000, None, "demo: stopping its host, then starting it again", True, False, "a small context: nothing to ask"),
+    (BIG, "sdk off", "demo: compacting first isn't offered with SDK mode off", False, False,
+     "SDK mode off: Relaunch never offers compact first"),
 ])
 def test_relaunch_sessions_asks_compact_first_as_relaunch_does(store, sid, coord, monkeypatch, launched, tokens,
                                                                compact_first, said, stopped, compacting, desc):
+    if compact_first == "sdk off":
+        monkeypatch.setattr(features, "_flag", False)
+        compact_first = True
     monkeypatch.setattr(mcp_server.liveness, "status", lambda s, **kw: "live")
     monkeypatch.setattr(hub.liveness, "is_alive", lambda *a: True)
     stops = []
@@ -1006,13 +1011,17 @@ def test_set_send_mode_does_what_mode_does(store, sid, coord, monkeypatch, start
     ("effort", "huge", "sdk", True, "effort must be one of", False, "an effort models.py doesn't know"),
     ("model", "claude-opus-5-5", "dead", True, "demo: isn't running in the wheelhouse: its model is set while it runs",
      False, "a host not running: no Model, as the button"),
+    ("effort", "xhigh", "shell", True, "demo: is out in a shell tab: type /effort there", False,
+     "out in a shell tab: no Model, as the button"),
 ])
 def test_set_model_and_effort_do_what_the_pickers_do(store, sid, coord, monkeypatch, sdk_on, what, value, how, sdk,
                                                       said, changed, desc):
     if not sdk:
         monkeypatch.setattr(features, "_flag", False)
     monkeypatch.setattr(mcp_server.liveness, "status", lambda s, **kw: "dead" if how == "dead" else "live")
-    hosted(store, sid, how="sdk" if how == "dead" else how)
+    hosted(store, sid, how="sdk" if how in ("dead", "shell") else how)
+    if how == "shell":
+        store.set_shell(sid, "tab")
     asked = said_by_person(store, coord, f"set demo's {what}")
     as_session(store, coord)
     tool = getattr(mcp_server, f"set_{what}")
@@ -1042,6 +1051,7 @@ def forks(monkeypatch):
 @pytest.mark.parametrize("how, op, name, said, made, desc", [
     ("sdk", None, " gws  fork ", "forked demo as gws fork (", True, "hosted: a hosted fork, named as asked"),
     ("sdk", None, "", "forked demo as demo (fork) (", True, "no name given: Fork's own"),
+    ("sdk", "forked", "", "forked demo as demo (fork 2) (", True, "no name given, Fork's taken: numbered"),
     ("sdk", None, "Other", "there is a session named 'Other' already", False, "a name taken, in any case"),
     ("tab", None, "gws", "demo: runs in a terminal tab, so its fork would too", False, "a tab: the person forks it"),
     ("sdk", "end", "gws", "demo is busy", False, "busy: refused"),
@@ -1053,6 +1063,8 @@ def test_fork_session_does_what_fork_does(store, sid, coord, tmp_path, monkeypat
     hosted(store, sid, how=how)
     if op == "nothing":
         monkeypatch.setattr(hub.fork, "copy", lambda *a: (_ for _ in ()).throw(FileNotFoundError("none")))
+    elif op == "forked":
+        store.create_session(str(tmp_path), name="Demo (Fork)")   # an earlier fork, in any case
     elif op:
         store.request(sid, op)
     asked = said_by_person(store, coord, "fork demo")
@@ -1060,7 +1072,8 @@ def test_fork_session_does_what_fork_does(store, sid, coord, tmp_path, monkeypat
     assert said in mcp_server.fork_session("demo", asked, name), desc
     new = [s for s in store.sessions() if s["id"] in forks.made]
     assert [(s["name"], s["runner"], s["cwd"]) for s in new] == (
-        [(" ".join(name.split()) or "demo (fork)", "sdk", str(tmp_path))] if made else []), desc
+        [(" ".join(name.split()) or ("demo (fork 2)" if op == "forked" else "demo (fork)"), "sdk", str(tmp_path))]
+        if made else []), desc
     assert forks.opened == [s["id"] for s in new], f"{desc}: launched hosted, never a tab"
 
 

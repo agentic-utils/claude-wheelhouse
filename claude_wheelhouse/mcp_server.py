@@ -776,6 +776,8 @@ def relaunch_one(s, compact_first: bool | None = None) -> str:
                         "cache again whole: ask the person whether to compact first or relaunch now, and pass "
                         "compact_first as they say")
             host = (s["claude_pid"], s["claude_start"])
+            if compact_first and not features.sdk_enabled():   # Relaunch never offers it out of SDK mode
+                return f"{name}: compacting first isn't offered with SDK mode off: relaunch it now, if the person says"
             if compact_first:
                 done = hub.compact_then_relaunch(_store, s["id"], host, opener, may_tab=False, elsewhere=gone)
                 said = "; ".join(e.text for e in done.notices)
@@ -888,7 +890,9 @@ def choose(session: str, asked: int, what: str, value: str) -> str:
     """set_model's and set_effort's shared path: checked against models.py, then the hub's choose."""
     (models.check_model if what == "model" else models.check_effort)(value)
     s = one(session, asked, f"set the {what} of", f"{what} change")
-    if runner(s) == "sdk" and not s["shell"] and not hub.hosted_now(s):   # as Model's button: a running host's only
+    if runner(s) == "sdk" and s["shell"]:   # as Model's button, hidden while it is out in a shell tab
+        return f"{hub.display_name(s)}: is out in a shell tab: type /{what} there, or set it once it is back"
+    if runner(s) == "sdk" and not hub.hosted_now(s):   # as Model's button: a running host's only
         return f"{hub.display_name(s)}: isn't running in the wheelhouse: its {what} is set while it runs"
     return ran(s, lambda: told(s, hub.choose(_store, features.sdk_enabled(), s, what, value),
                                f"{models.name(value) or value} already"))
@@ -914,18 +918,25 @@ def set_effort(session: str, effort: str, asked: int) -> str:
     return choose(session, asked, "effort", effort)
 
 
+def fork_name(parent: str) -> str:
+    """Fork's own name for a fork of parent, "<parent> (fork)", numbered "(fork 2)", "(fork 3)"
+    and so on past those taken, so a second fork of the same session isn't refused."""
+    names = (f"{parent} (fork{f' {n}' if n > 1 else ''})" for n in range(1, 1000))
+    return next(n for n in names if not _store.name_taken(n))
+
+
 @coordinator_tool
 def fork_session(session: str, asked: int, name: str = "") -> str:
     """Coordinator only. Fork another session as the person asked, as their Fork does: a new
     session in the wheelhouse carrying on from its conversation, in the same directory, with
     its model and effort. No items move. name: the fork's, only if the person gave one,
     taken by no other session (in any case), never the coordinator's; otherwise "<its name>
-    (fork)", as Fork names it. session: its name or id. asked: the id of
+    (fork)", as Fork names it, numbered "(fork 2)" and on when that is taken. session: its name or id. asked: the id of
     the person's own message in your session that asked for this: its header says `(message
     N)`. Says the fork's name and id."""
     s = one(session, asked, "fork")
     parent = hub.display_name(s)
-    name = new_name(name) if name.strip() else f"{parent} (fork)"
+    name = new_name(name) if name.strip() else fork_name(parent)
     sdk = features.sdk_enabled()
     if runner(s) != "sdk" or not sdk:
         return f"{parent}: runs in a terminal tab, so its fork would too: the person forks it"
