@@ -802,6 +802,37 @@ def hosted(store, sid, activity="idle", code=None, how="sdk"):
                    (activity, PROTOCOL_VERSION if code is None else code, sid))
 
 
+BIG = hub.COMPACT_FIRST_TOKENS + 50_000
+
+
+@pytest.mark.parametrize("tokens, compact_first, said, stopped, compacting, desc", [
+    (BIG, None, f"demo: its context is {BIG // 1000}k tokens", False, False,
+     "a large context: refused, the person chooses, as Relaunch's dialog asks"),
+    (BIG, True, "demo: compacting first (it's asked what to keep), then relaunching", False, True,
+     "the person chose compact first"),
+    (BIG, False, "demo: stopping its host, then starting it again", True, False, "the person chose relaunch now"),
+    (1000, None, "demo: stopping its host, then starting it again", True, False, "a small context: nothing to ask"),
+])
+def test_relaunch_sessions_asks_compact_first_as_relaunch_does(store, sid, coord, monkeypatch, launched, tokens,
+                                                               compact_first, said, stopped, compacting, desc):
+    monkeypatch.setattr(mcp_server.liveness, "status", lambda s, **kw: "live")
+    monkeypatch.setattr(hub.liveness, "is_alive", lambda *a: True)
+    stops = []
+    monkeypatch.setattr(Hub, "stop_process", staticmethod(lambda s: stops.append(s["id"]) or True))
+    hosted(store, sid)
+    with store.tx() as db:
+        db.execute("UPDATE sessions SET context_tokens = ? WHERE id = ?", (tokens, sid))
+    asked = said_by_person(store, coord, "relaunch demo")
+    as_session(store, coord)
+    assert mcp_server.relaunch_sessions(["demo"], asked, compact_first).startswith(said), desc
+    assert stops == ([sid] if stopped else []), desc
+    row = store.session(sid)
+    assert (row["host_command"] == "compact") == compacting, desc
+    stored = store.relaunches().get(sid)
+    assert (stored is not None and stored[2] is not None) == compacting, f"{desc}: a compacting relaunch recorded"
+    assert (stored is not None) == (stopped or compacting), desc
+
+
 @pytest.mark.parametrize("status, how, activity, parked, op, said, launches, stopped, desc", [
     ("dead", "sdk", "idle", False, None, "demo: starting again", True, False, "not running: comes back hosted"),
     ("dead", "sdk", "idle", True, None, "demo: unparked, starting again", True, False, "parked: unparked, as Relaunch"),
@@ -851,6 +882,15 @@ def test_the_hub_finishes_the_coordinators_relaunch(store, sid, coord, monkeypat
     h.finish_relaunches()
     assert [r["id"] for r in launched] == ([sid] if adopted else []), desc
     assert (sid in store.relaunches()) != adopted, desc
+
+
+def test_the_hub_takes_up_the_coordinators_compacting_relaunch(store, sid, coord, monkeypatch, launched):
+    hosted(store, sid)
+    h = Hub(store, sdk=True)
+    store.set_relaunch(sid, (None, None), 9e9, 1234.0, origin=COORDINATOR)
+    h.refresh()
+    h.adopt_relaunches()
+    assert sid in h.relaunching and h.compacting.get(sid) == 1234.0, "compacting first: compacting_relaunch's"
 
 
 def test_the_hub_lets_go_of_a_relaunch_ended_elsewhere(store, sid, monkeypatch, launched):
@@ -913,17 +953,20 @@ def test_interrupt_session_does_what_interrupt_does(store, sid, coord, monkeypat
 
 @pytest.mark.parametrize("name, said, after, desc", [
     ("gws", "demo: renamed to gws", "gws", "a free name"),
+    ("gws parked", "demo: isn't running: the person renames a session only while it runs", "demo",
+     "not running: no Rename, as the button"),
     ("  gws   routing ", "demo: renamed to gws routing", "gws routing", "spaces collapsed"),
     ("demo", "demo: named demo already", "demo", "its own name: nothing to do"),
     ("OTHER", "a session named 'OTHER' already", "demo", "another's name, in any case: refused"),
     ("coordinator", "the coordinator's own name", "demo", "the coordinator's: refused"),
     ("  ", "name must say", "demo", "no name: refused"),
 ])
-def test_rename_session_takes_a_free_name(store, sid, coord, tmp_path, name, said, after, desc):
+def test_rename_session_takes_a_free_name(store, sid, coord, tmp_path, monkeypatch, name, said, after, desc):
     store.create_session(str(tmp_path), name="other")
+    monkeypatch.setattr(mcp_server.liveness, "status", lambda s, **kw: "dead" if "parked" in name else "live")
     asked = said_by_person(store, coord, "rename demo")
     as_session(store, coord)
-    if after == "demo" and not said.startswith("demo"):
+    if after == "demo" and not said.startswith("demo:"):
         with pytest.raises(Exception, match=said):
             mcp_server.rename_session("demo", name, asked)
     else:
@@ -961,12 +1004,15 @@ def test_set_send_mode_does_what_mode_does(store, sid, coord, monkeypatch, start
     ("effort", "xhigh", "sdk", False, "demo's effort can't be changed here", False, "SDK mode off: refused"),
     ("model", "gpt-9", "sdk", True, "model must be one of", False, "a model models.py doesn't know"),
     ("effort", "huge", "sdk", True, "effort must be one of", False, "an effort models.py doesn't know"),
+    ("model", "claude-opus-5-5", "dead", True, "demo: isn't running in the wheelhouse: its model is set while it runs",
+     False, "a host not running: no Model, as the button"),
 ])
 def test_set_model_and_effort_do_what_the_pickers_do(store, sid, coord, monkeypatch, sdk_on, what, value, how, sdk,
                                                       said, changed, desc):
     if not sdk:
         monkeypatch.setattr(features, "_flag", False)
-    hosted(store, sid, how=how)
+    monkeypatch.setattr(mcp_server.liveness, "status", lambda s, **kw: "dead" if how == "dead" else "live")
+    hosted(store, sid, how="sdk" if how == "dead" else how)
     asked = said_by_person(store, coord, f"set demo's {what}")
     as_session(store, coord)
     tool = getattr(mcp_server, f"set_{what}")
@@ -995,6 +1041,7 @@ def forks(monkeypatch):
 
 @pytest.mark.parametrize("how, op, name, said, made, desc", [
     ("sdk", None, " gws  fork ", "forked demo as gws fork (", True, "hosted: a hosted fork, named as asked"),
+    ("sdk", None, "", "forked demo as demo (fork) (", True, "no name given: Fork's own"),
     ("sdk", None, "Other", "there is a session named 'Other' already", False, "a name taken, in any case"),
     ("tab", None, "gws", "demo: runs in a terminal tab, so its fork would too", False, "a tab: the person forks it"),
     ("sdk", "end", "gws", "demo is busy", False, "busy: refused"),
@@ -1010,10 +1057,10 @@ def test_fork_session_does_what_fork_does(store, sid, coord, tmp_path, monkeypat
         store.request(sid, op)
     asked = said_by_person(store, coord, "fork demo")
     as_session(store, coord)
-    assert said in mcp_server.fork_session("demo", name, asked), desc
+    assert said in mcp_server.fork_session("demo", asked, name), desc
     new = [s for s in store.sessions() if s["id"] in forks.made]
     assert [(s["name"], s["runner"], s["cwd"]) for s in new] == (
-        [("gws fork", "sdk", str(tmp_path))] if made else []), desc
+        [(" ".join(name.split()) or "demo (fork)", "sdk", str(tmp_path))] if made else []), desc
     assert forks.opened == [s["id"] for s in new], f"{desc}: launched hosted, never a tab"
 
 

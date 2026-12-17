@@ -215,6 +215,39 @@ def stop_host(store: Store, sid: str, host: tuple, opener: Callable, may_tab: bo
     return Done().say(f"relaunching {display_name(s)}: stopping its {'host' if runner(s) == 'sdk' else 'Claude Code'}")
 
 
+def compact_then_relaunch(store: Store, sid: str, host: tuple, opener: Callable, may_tab: bool = True,
+                          under_way: Callable | None = None, compacting: Callable | None = None,
+                          stop: Callable | None = None, elsewhere: str | None = None) -> "Done":
+    """Hub.compact_then_relaunch: a running host asked to Compact, and recorded as a Relaunch
+    compacting first, which finish_relaunches stops once compacted and starts again.
+    compacting(sid, host, asked, may_tab) records it (Hub.relaunch_under_way; by default the
+    store's record alone, origin COORDINATOR, for the daemon's hub to take up). A tab's, or a
+    host on older code, is relaunched at once (stop_host, with under_way and stop)."""
+    s = store.session(sid)
+    if s is None:
+        raise SessionGone(sid)
+    store.check_busy(sid, "relaunch")
+    now_ = functools.partial(stop_host, store, sid, host, opener, may_tab, False, under_way, stop, elsewhere)
+    if runner(s) != "sdk" or s["shell"]:   # nothing to compact it: relaunched at once
+        return now_()
+    if not liveness.is_alive(s["claude_pid"], s["claude_start"], s["boot_id"]):   # gone meanwhile
+        return relaunch(store, sid, opener, may_tab, elsewhere or
+                        f"{display_name(s)}'s host has stopped: Relaunch it from the daemon's machine", own=True)
+    if (s["claude_pid"], s["claude_start"]) != host:
+        return Done(False).say(f"{display_name(s)} started again meanwhile: Relaunch again to stop this host",
+                               "warning")
+    if needs_relaunch(s):   # its host would never end the cycle (#244): relaunched without compacting
+        done = now_()
+        return done.say(f"{display_name(s)} ran older wheelhouse code, so it wasn't compacted first", "warning") \
+            if done.ok else done
+    store.command(sid, "compact", origin="relaunch")
+    if compacting is None:
+        store.set_relaunch(sid, host, time.time() + COMPACT_RELAUNCH_WAIT, time.time(), may_tab, origin=COORDINATOR)
+    else:
+        compacting(sid, host, time.time(), may_tab)
+    return Done().say(f"relaunching {display_name(s)}: compacting first (it's asked what to keep)")
+
+
 def launch_aborted(s, op: tuple) -> "Done":
     """What Interrupt says of a Relaunch or a launch it aborted (Hub.abort_launch)."""
     if op[1] == "stopping":
@@ -1297,23 +1330,12 @@ class Hub:
         """Relaunch, compacting first: the host is asked to Compact (unless a Compact is
         under way already), and once the session is compacted and idle, finish_relaunches
         stops it (stop_host), and starts it again once gone. Only the host the confirm was
-        about, (pid, start time), as stop_host. Refused during a compaction cycle (#244)."""
-        s = self.row(sid)
-        self.store.check_busy(sid, "relaunch")
-        if runner(s) != "sdk" or s["shell"]:   # nothing to compact it: relaunched at once
-            return self.stop_host(sid, host, may_tab)
-        if not liveness.is_alive(s["claude_pid"], s["claude_start"], s["boot_id"]):
-            return self.host_gone(sid, s, may_tab)   # gone meanwhile: nothing to compact
-        if (s["claude_pid"], s["claude_start"]) != host:
-            return Done(False).say(f"{display_name(s)} started again meanwhile: Relaunch again to stop this host",
-                                   "warning")
-        if needs_relaunch(s):   # its host would never end the cycle (#244): relaunched without compacting
-            done = self.stop_host(sid, host, may_tab)
-            return done.say(f"{display_name(s)} ran older wheelhouse code, so it wasn't compacted first", "warning") \
-                if done.ok else done
-        self.store.command(sid, "compact", origin="relaunch")
-        self.relaunch_under_way(sid, host, asked=time.time(), may_tab=may_tab)
-        return Done().say(f"relaunching {display_name(s)}: compacting first (it's asked what to keep)")
+        about, (pid, start time), as stop_host. Refused during a compaction cycle (#244).
+        The module's compact_then_relaunch, through this hub's memory of a Relaunch."""
+        return compact_then_relaunch(
+            self.store, sid, host, self.open_session, may_tab,
+            lambda i, h, m: self.relaunch_under_way(i, h, may_tab=m),
+            lambda i, h, a, m: self.relaunch_under_way(i, h, asked=a, may_tab=m), self.stop_process)
 
     def relaunch_under_way(self, sid: str, host: tuple | None, asked: float | None = None,
                            may_tab: bool = True, ends: str = "failed") -> None:
@@ -1869,14 +1891,16 @@ class Hub:
     def adopt_relaunches(self) -> None:
         """The store's record of Relaunches made the hub's memory (finish_relaunches): one the
         coordinator asked for (#428), whose MCP server has no hub, is taken up to finish; one this
-        hub remembers that the store no longer has (ended elsewhere: an Interrupt) is let go.
-        Compacting ones are compacting_relaunch's, which lets go of one cancelled elsewhere."""
+        hub remembers that the store no longer has (ended elsewhere: an Interrupt) is let go,
+        but a compacting one, which compacting_relaunch lets go of when cancelled elsewhere."""
         stored = self.store.relaunches()
         for sid in [i for i in self.relaunching if i not in stored and i not in self.compacting]:
             self.forget_relaunch(sid)
         for sid, (deadline, host, asked) in stored.items():
-            if sid not in self.relaunching and asked is None and self.store.relaunch_origin(sid) == COORDINATOR:
+            if sid not in self.relaunching and self.store.relaunch_origin(sid) == COORDINATOR:
                 self.relaunching[sid] = (time.monotonic() + deadline - time.time(), host)
+                if asked is not None:
+                    self.compacting[sid] = asked
 
     def run_command(self, sid: str, ref: str, text: str, send: bool, now: bool = False) -> Done:
         """Run, from a command item's dialog (#257): the text, checked again (quickshell.check_command),

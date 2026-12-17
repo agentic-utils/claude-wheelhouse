@@ -749,10 +749,12 @@ def told(s, done, unchanged: str) -> str:
     return said if said.startswith(name) else f"{name}: {said or unchanged or 'nothing to do'}"
 
 
-def relaunch_one(s) -> str:
+def relaunch_one(s, compact_first: bool | None = None) -> str:
     """relaunch_sessions for one session, as the person's Relaunch: one not running comes back
     where it left off, hosted; a running host is stopped and the daemon starts it again
-    (hub.stop_host); a parked one is unparked (Unpark, its Relaunch). Never into a tab."""
+    (hub.stop_host), compacted first if the person said (hub.compact_then_relaunch), and asked
+    which when its context is past hub.COMPACT_FIRST_TOKENS, as Relaunch's dialog asks; a
+    parked one is unparked (Unpark, its Relaunch). Never into a tab."""
     name = hub.display_name(s)
     if s["parked"]:
         return unpark_one(s)
@@ -768,8 +770,19 @@ def relaunch_one(s) -> str:
             if hub.working(s):
                 return (f"{name}: mid-turn, and relaunching now loses that turn: ask the person, and if they "
                         "still want it, interrupt_session first")
-            done = hub.stop_host(_store, s["id"], (s["claude_pid"], s["claude_start"]), opener, may_tab=False,
-                                 elsewhere=gone)
+            tokens = s["context_tokens"] or 0
+            if compact_first is None and features.sdk_enabled() and tokens > hub.COMPACT_FIRST_TOKENS:
+                return (f"{name}: its context is {tokens // 1000}k tokens, which a restart writes to the prompt "
+                        "cache again whole: ask the person whether to compact first or relaunch now, and pass "
+                        "compact_first as they say")
+            host = (s["claude_pid"], s["claude_start"])
+            if compact_first:
+                done = hub.compact_then_relaunch(_store, s["id"], host, opener, may_tab=False, elsewhere=gone)
+                said = "; ".join(e.text for e in done.notices)
+                if done.ok and said.endswith("compacting first (it's asked what to keep)"):
+                    return f"{name}: compacting first (it's asked what to keep), then relaunching"
+                return told(s, done, "")
+            done = hub.stop_host(_store, s["id"], host, opener, may_tab=False, elsewhere=gone)
             return f"{name}: stopping its host, then starting it again" if done.ok else told(s, done, "")
         done = hub.relaunch(_store, s["id"], opener, may_tab=False, elsewhere=gone)
     except SessionGone:
@@ -780,15 +793,17 @@ def relaunch_one(s) -> str:
 
 
 @coordinator_tool
-def relaunch_sessions(sessions: list[str], asked: int) -> str:
+def relaunch_sessions(sessions: list[str], asked: int, compact_first: bool | None = None) -> str:
     """Coordinator only. Relaunch other sessions the person asked you to relaunch, as their
     Relaunch button does: one not running comes back where it left off, in the wheelhouse; a
     running one's host is stopped and started again on the same conversation; a parked one is
     unparked. Refused for one mid-turn (that turn would be lost: ask the person) and one in a
-    terminal tab. Only those the person named. sessions: each one's name or id. asked: the id
-    of the person's own message in your session that asked for this: its header says
-    `(message N)`. One line per session."""
-    return "\n".join(relaunch_one(s) for s in targets(sessions, asked, "relaunch"))
+    terminal tab. A running one with a large context is refused unless compact_first says
+    which the person chose: true to compact it first, false to relaunch it now. Set
+    compact_first only from the person's own words, never by your own choice. Only those the
+    person named. sessions: each one's name or id. asked: the id of the person's own message
+    in your session that asked for this: its header says `(message N)`. One line per session."""
+    return "\n".join(relaunch_one(s, compact_first) for s in targets(sessions, asked, "relaunch"))
 
 
 def ran(s, act) -> str:
@@ -838,12 +853,14 @@ def new_name(name: str) -> str:
 
 @coordinator_tool
 def rename_session(session: str, name: str, asked: int) -> str:
-    """Coordinator only. Rename another session as the person asked, as their Rename does.
-    name: the person's, taken by no other session (in any case), never the coordinator's.
+    """Coordinator only. Rename another session as the person asked, as their Rename does:
+    only a running session. name: the person's, taken by no other session (in any case), never the coordinator's.
     session: its name or id. asked: the id of the person's own message in your session that
     asked for this: its header says `(message N)`."""
     s = one(session, asked, "rename")
     name = new_name(name)
+    if hub.state(liveness.status(s), s["parked"]) != "active":   # as Rename's button, on a running session only
+        return f"{hub.display_name(s)}: isn't running: the person renames a session only while it runs"
     return ran(s, lambda: told(s, hub.rename(_store, s, name, unique=True), f"named {name} already"))
 
 
@@ -871,6 +888,8 @@ def choose(session: str, asked: int, what: str, value: str) -> str:
     """set_model's and set_effort's shared path: checked against models.py, then the hub's choose."""
     (models.check_model if what == "model" else models.check_effort)(value)
     s = one(session, asked, f"set the {what} of", f"{what} change")
+    if runner(s) == "sdk" and not s["shell"] and not hub.hosted_now(s):   # as Model's button: a running host's only
+        return f"{hub.display_name(s)}: isn't running in the wheelhouse: its {what} is set while it runs"
     return ran(s, lambda: told(s, hub.choose(_store, features.sdk_enabled(), s, what, value),
                                f"{models.name(value) or value} already"))
 
@@ -878,8 +897,8 @@ def choose(session: str, asked: int, what: str, value: str) -> str:
 @coordinator_tool
 def set_model(session: str, model: str, asked: int) -> str:
     """Coordinator only. Set another session's model as the person asked, as their model
-    picker does: a hosted session takes it at once, and every launch after. Not a terminal
-    tab's. model: one of the model ids the person can pick. session: its name or id. asked:
+    picker does: a session running in the wheelhouse takes it at once, and every launch after.
+    Not a terminal tab's, nor one not running. model: one of the model ids the person can pick. session: its name or id. asked:
     the id of the person's own message in your session that asked for this: its header says
     `(message N)`."""
     return choose(session, asked, "model", model)
@@ -888,23 +907,25 @@ def set_model(session: str, model: str, asked: int) -> str:
 @coordinator_tool
 def set_effort(session: str, effort: str, asked: int) -> str:
     """Coordinator only. Set another session's effort as the person asked, as their effort
-    slider does: a hosted session takes it at once, and every launch after. Not a terminal
-    tab's. effort: one of the levels the person can pick. session: its name or id. asked: the
+    slider does: a session running in the wheelhouse takes it at once, and every launch after.
+    Not a terminal tab's, nor one not running. effort: one of the levels the person can pick. session: its name or id. asked: the
     id of the person's own message in your session that asked for this: its header says
     `(message N)`."""
     return choose(session, asked, "effort", effort)
 
 
 @coordinator_tool
-def fork_session(session: str, name: str, asked: int) -> str:
+def fork_session(session: str, asked: int, name: str = "") -> str:
     """Coordinator only. Fork another session as the person asked, as their Fork does: a new
     session in the wheelhouse carrying on from its conversation, in the same directory, with
-    its model and effort. No items move. name: the fork's, the person's, taken by no other
-    session (in any case), never the coordinator's. session: its name or id. asked: the id of
+    its model and effort. No items move. name: the fork's, only if the person gave one,
+    taken by no other session (in any case), never the coordinator's; otherwise "<its name>
+    (fork)", as Fork names it. session: its name or id. asked: the id of
     the person's own message in your session that asked for this: its header says `(message
     N)`. Says the fork's name and id."""
     s = one(session, asked, "fork")
-    name, parent = new_name(name), hub.display_name(s)
+    parent = hub.display_name(s)
+    name = new_name(name) if name.strip() else f"{parent} (fork)"
     sdk = features.sdk_enabled()
     if runner(s) != "sdk" or not sdk:
         return f"{parent}: runs in a terminal tab, so its fork would too: the person forks it"

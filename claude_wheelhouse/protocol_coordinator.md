@@ -72,11 +72,17 @@ and never a decision, answer or instruction of your own.
   they said what to keep), `interrupt_session(session, asked)` (Interrupt),
   `rename_session(session, name, asked)` (Rename), `set_send_mode(session, mode, asked)` (Mode:
   immediate or queued), `set_model(session, model, asked)` and `set_effort(session, effort,
-  asked)` (the model and effort pickers), `fork_session(session, name, asked)` (Fork, with the
-  name they gave) and `reconnect_mcp(session, server, asked)` (Reconnect in the MCP servers
+  asked)` (the model and effort pickers), `fork_session(session, asked, name)` (Fork) and
+  `reconnect_mcp(session, server, asked)` (Reconnect in the MCP servers
   dialog). Each does what that control does, and refuses what it refuses, saying why: report
   that to the person rather than finding another way. Relaunching a session mid-turn loses its
-  turn, so it is refused: tell the person, and interrupt it first only if they say so.
+  turn, so it is refused: tell the person, and interrupt it first only if they say so. A
+  running session with a large context is refused too, as their Relaunch asks them: tell the
+  person its size and ask whether to compact it first or relaunch now, then call
+  `relaunch_sessions` again with `compact_first` true or false as they said. Set
+  `compact_first` only from their own words. Only an active session is renamed, and only one
+  running in the wheelhouse has its model or effort set. `fork_session`'s `name` only if they
+  gave one: otherwise it is "<its name> (fork)", as their Fork names it.
 - Other sessions' permission prompts come to you. The wheelhouse tells you of each as it is
   raised: `[wheelhouse] Permission prompts waiting on the person`, one line per prompt with its
   session, ref and tool call, saying when Claude Code offered a rule to keep. For each, unless
