@@ -121,7 +121,13 @@ the designs. Read the matching `.plan/` doc before changing a feature it covers.
   the last two through `mcp_server.act_on` and `targets`), `close_session` and `park_sessions` only with
   the id of the person's own message asking for it, which `host.format_turn` shows the coordinator.
   `create_session` and `unpark_sessions` (#428) need it too; they launch through the hub's module
-  functions `hub.new_session` and `hub.relaunch` (Hub's methods wrap them), always hosted (`mcp_server.opener`). `Hub.digest_coordinator` sends it the activity digest
+  functions `hub.new_session` and `hub.relaunch` (Hub's methods wrap them), always hosted (`mcp_server.opener`).
+  So do its other session controls (#428): `relaunch_sessions`, `compact_session`, `interrupt_session`,
+  `rename_session`, `set_send_mode`, `set_model`, `set_effort`, `fork_session` and `reconnect_mcp`, each
+  through the module function its Hub method wraps (`hub.stop_host`, `host_command`, `rename`, `set_mode`,
+  `choose`, `fork_plan`/`fork_copy`/`fork_finish`, `ask_mcp`), refusing what the button refuses
+  (`mcp_server.one`, `told`). A Relaunch it stops a host for is recorded with origin `coordinator`
+  (`Store.set_relaunch`), which the daemon's hub takes up (`Hub.adopt_relaunches`). `Hub.digest_coordinator` sends it the activity digest
   (`features.coordinator_every`, `COORDINATOR_EVERY`). It proxies other sessions' permission prompts (#423):
   `Hub.tell_permissions`, on the daemon's tick and `LocalClient.background`'s, tells it (code at
   `store.PERMISSIONS_VERSION` or newer) of each as it is raised (a burst as one notice,

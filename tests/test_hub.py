@@ -110,7 +110,7 @@ def test_a_relaunch_the_hub_finishes_is_said_to_every_listener(hub, store, sid, 
     monkeypatch.setattr(liveness, "is_alive", lambda *a: False)
     monkeypatch.setattr(launch, "open_session", lambda store, sid, may_tab=True: None)
     hub.refresh()
-    hub.relaunching[sid] = (float("inf"), (4242, 1))
+    hub.relaunch_under_way(sid, (4242, 1))   # kept in the store too, as a Relaunch is (adopt_relaunches)
     hub.finish_relaunches()
     assert heard == [("relaunched demo", "information")]
 

@@ -683,7 +683,9 @@ how to work.
 - [The `wheelhouse` MCP server](claude_wheelhouse/mcp_server.py): the tools the session
   posts and reads through. Each tool's description is its docstring. The coordinator alone also
   gets `list_sessions`, `list_all_items`, `read_item`, `read_conversation`, `send`, `send_queue`,
-  `close_session`, `park_sessions`, `unpark_sessions`, `create_session`, `answer_permission`, `flag`, `unflag` and `tidy`, and its
+  `close_session`, `park_sessions`, `unpark_sessions`, `create_session`, `relaunch_sessions`, `compact_session`,
+  `interrupt_session`, `rename_session`, `set_send_mode`, `set_model`, `set_effort`, `fork_session`, `reconnect_mcp`,
+  `answer_permission`, `flag`, `unflag` and `tidy`, and its
   protocol has [`protocol_coordinator.md`](claude_wheelhouse/protocol_coordinator.md) appended.
 - [The monitor](claude_wheelhouse/monitor.py) ([plugin entry](claude_wheelhouse/plugin/monitors/monitors.json))
   delivers your answers, the Park and Stop & Forget requests, the note an adopted session gets

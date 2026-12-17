@@ -179,6 +179,273 @@ def relaunch(store: Store, sid: str, opener: Callable, may_tab: bool = True, els
     return done
 
 
+# The session controls below are the Hub's methods' bodies, for a caller with no hub: the
+# coordinator's relaunch_sessions, compact_session, interrupt_session, rename_session,
+# set_send_mode, set_model, set_effort, fork_session and reconnect_mcp (#428). What only a hub
+# remembers (a Relaunch under way, a fork pending) it passes in; without one, the store's record
+# is all, and the daemon's hub takes it up (Hub.adopt_relaunches).
+
+def stop_host(store: Store, sid: str, host: tuple, opener: Callable, may_tab: bool = True, own: bool = False,
+              under_way: Callable | None = None, stop: Callable | None = None, elsewhere: str | None = None) -> "Done":
+    """Hub.stop_host: a running session stopped for Relaunch, if it is still the process host,
+    (pid, start time), names; under_way(sid, host, may_tab) records it (Hub.relaunch_under_way;
+    by default the store's record alone, asked by the coordinator, for the daemon's hub to finish).
+    One gone meanwhile comes back as a dead one does (relaunch), elsewhere saying why if not here."""
+    if not own:
+        store.check_busy(sid, "relaunch")
+    s = store.session(sid)
+    if s is None:
+        raise SessionGone(sid)
+    if not liveness.is_alive(s["claude_pid"], s["claude_start"], s["boot_id"]):   # gone meanwhile: nothing to stop
+        return relaunch(store, sid, opener, may_tab, elsewhere or
+                        f"{display_name(s)}'s host has stopped: Relaunch it from the daemon's machine", own=True)
+    if (s["claude_pid"], s["claude_start"]) != host:
+        return Done(False).say(f"{display_name(s)} started again meanwhile: Relaunch again to stop "
+                               f"{'this host' if runner(s) == 'sdk' and not s['shell'] else 'it'}", "warning")
+    try:
+        (stop or Hub.stop_process)(s)
+    except OSError as e:
+        return Done(False).say(f"couldn't stop {display_name(s)}: {e}", "error")
+    if runner(s) == "sdk" and s["shell"]:   # its host takes it back as the tab stops
+        return Done().say(f"relaunching {display_name(s)}: its shell tab stops, and its host takes it back")
+    if under_way is None:
+        store.set_relaunch(sid, host, time.time() + RELAUNCH_WAIT, None, may_tab, origin=COORDINATOR)
+    else:
+        under_way(sid, host, may_tab)
+    return Done().say(f"relaunching {display_name(s)}: stopping its {'host' if runner(s) == 'sdk' else 'Claude Code'}")
+
+
+def launch_aborted(s, op: tuple) -> "Done":
+    """What Interrupt says of a Relaunch or a launch it aborted (Hub.abort_launch)."""
+    if op[1] == "stopping":
+        return Done().say(f"{display_name(s)}'s Relaunch aborted: its host had been asked to stop, so it "
+                          "stays stopped")
+    return Done().say(f"{display_name(s)}'s {'Relaunch' if op[0] == 'relaunch' else 'start'} aborted: "
+                      "it stops as soon as it has started")
+
+
+def host_command(store: Store, s, what: str, running: bool, notes: str | None = None, then: str | None = None,
+                 forget: Callable | None = None) -> "Done":
+    """Hub.host_command on the row s: Interrupt, Compact or Shell, for its host to carry out.
+    running: whether it runs (the hub's status). forget(sid): what the caller remembers of a
+    Relaunch an Interrupt ends (Hub.forget_relaunch); the store's record goes either way."""
+    sid, forget = s["id"], forget or (lambda _: None)
+    if what == "interrupt" and (op := store.abort_launch(sid)) is not None:   # decided in the store (#249)
+        forget(sid)
+        return launch_aborted(s, op)
+    if what == "interrupt" and (aborted := store.abort(sid)) is not None:   # Q245: the op, nothing else
+        if aborted == ("handover", "opening"):
+            return Done(False).say(f"{display_name(s)} is being handed over to Claude Code in a shell already: "
+                                   "it can't be aborted now", "warning")
+        return Done().say(f"{display_name(s)}'s {ABORTED[aborted[0]]} aborted: it carries on as it was")
+    if what == "compact" and (runner(s) != "sdk" or s["shell"] or not running):
+        return Done(False).say(f"{display_name(s)} isn't running in the wheelhouse: nothing to {what}", "warning")
+    if what == "compact" and needs_relaunch(s):   # its host would never end the cycle (#244)
+        return Done(False).say(f"{display_name(s)} runs older wheelhouse code: Relaunch it, then Compact", "warning")
+    try:
+        store.command(sid, what, notes, then)
+    except SessionGone:
+        return Done(False)
+    done = Done().say({"interrupt": "interrupting",
+                       "compact": "compacting with your instructions" if notes else "compacting: asking what to keep",
+                       "shell": "opening a terminal tab"}[what])
+    stored = store.relaunches().get(sid)
+    if what == "interrupt" and stored is not None and stored[2] is not None:
+        forget(sid)
+        store.set_relaunch(sid, None, ends="cancelled")
+        done.say("its Relaunch, waiting on Compact, is cancelled: it stays as it is", "warning")
+    return done
+
+
+def hosted_now(s) -> bool:
+    """Hub.hosted_now, by the session's process: run by its host right now."""
+    return runner(s) == "sdk" and not s["shell"] and liveness.status(s) in RUNNING
+
+
+def ask_mcp(store: Store, s, do: str, server: str = "", url: str | None = None,
+            hosted: Callable = hosted_now) -> "Done":
+    """Hub.mcp on the row s: the MCP servers dialog's press, for its host to carry out.
+    hosted(row): whether a session's host runs it now (Hub.hosted_now)."""
+    if do not in MCP_DOS:
+        raise ValueError(f"do must be one of {', '.join(MCP_DOS)}, not {do!r}")
+    sid = s["id"]
+    if not hosted(s):
+        return Done(False).say(f"{display_name(s)} isn't running in the wheelhouse: nothing to ask", "warning")
+    store.ask_mcp(sid, do, server, **({"url": url} if url else {}))
+    if do == "check":
+        return Done()
+    done = Done().say({"reconnect": f"reconnecting {server}", "signin": f"starting {server}'s sign-in",
+                       "callback": f"finishing {server}'s sign-in"}[do])
+    if do == "reconnect" and ((mcp_servers(s) or {}).get(server) or {}).get("kind") == MCP_CONNECTOR:
+        others = [o["id"] for o in store.sessions()
+                  if o["id"] != sid and hosted(o) and server in (mcp_servers(o) or {})]
+        for o in others:
+            store.ask_mcp(o, "reconnect", server)
+        if others:
+            done.say(f"and in {len(others)} other session(s): a claude.ai sign-in is the account's")
+    return done
+
+
+def choose(store: Store, sdk: bool, s, what: str, value: str) -> "Done":
+    """Hub.set_model and Hub.set_effort on the row s: a hosted session's model or effort, live,
+    and every launch passes it. Not a tab's, nor out of SDK mode (sdk). Whether it changed."""
+    sid = s["id"]
+    if runner(s) != "sdk":
+        return Done(False).say(f"{display_name(s)} runs in a tab: type /{what} there", "warning")
+    if not sdk:   # a host's session out of SDK mode runs on as it was set (features.py)
+        return Done(False).say(f"{display_name(s)}'s {what} can't be changed here", "warning")
+    same = models.field(s, what) == value
+    # still a choice, dated now, so a /model or /effort typed in a shell tab before it doesn't override it
+    (store.set_model if what == "model" else store.set_effort)(sid, value)
+    if same:
+        return Done(False)   # it's that already: nothing to apply or say
+    shown = models.name(value) or value
+    if s["shell"]:   # its host gave it to a shell tab: it launches with the column on taking it back
+        return Done().say(f"{display_name(s)}: {what} {shown} when the wheelhouse takes it back from its shell "
+                          f"tab, unless /{what} is typed there after this")
+    return Done().say(f"{display_name(s)}: {what} {shown}")
+
+
+def rename(store: Store, s, name: str, unique: bool = False) -> "Done":
+    """Hub.rename on the row s: whether the name changed. Never the coordinator's: it is always
+    COORDINATOR_NAME (#420). unique: refused if another session has the name (Store.rename)."""
+    if name == s["name"]:
+        return Done(False)
+    if is_coordinator(s):
+        return Done(False).say(f"the coordinator is always named {COORDINATOR_NAME}", "warning")
+    store.rename(s["id"], name, unique)
+    return Done().say(f"renamed to {name}" if name else "name cleared: it shows its directory")
+
+
+def set_mode(store: Store, s, new: str) -> "Done":
+    """Hub.toggle_mode's change on the row s: its send mode, immediate or queued."""
+    store.set_mode(s["id"], new)
+    name = s["name"] or short(s["id"])
+    done = Done().say(f"{name}: answers now send as you submit them" if new == "immediate" else
+                      f"{name}: answers now queue until you send them (Ctrl+S or Send)")
+    if new == "immediate" and (n := len(store.drafts(s["id"]))):
+        done.say(f"{n} answer(s) still queued for {name}: Ctrl+S or Send sends them")
+    return done
+
+
+@dataclass
+class ForkPlan:
+    """What Fork checked at once (fork_plan), for its slow part (fork_copy) and its last (fork_finish)."""
+    s: object
+    name: str
+    how: str
+    refs: list
+    branch: str | None
+    t: object
+    unique: bool = False
+
+
+def fork_plan(store: Store, sdk: bool, sid: str, refs: list[str], branch: str | None = None, may_tab: bool = True,
+              name: str | None = None, unique: bool = False) -> tuple["Done", ForkPlan | None]:
+    """Hub.fork's checks: what can be checked at once is, and nothing made. name: the fork's,
+    else "<name> (fork)"; unique: refused if another session has it (Store.create_session)."""
+    try:
+        store.check_busy(sid, "fork")
+    except Refused as e:
+        return Done(False).say(str(e), "warning"), None
+    s = store.session(sid)
+    if s is None:
+        raise SessionGone(sid)
+    name = name or f"{display_name(s)} (fork)"
+    if unique and store.name_taken(name):
+        return Done(False).say(f"there is a session named {name!r} already: choose another name", "error"), None
+    how = runner(s) if runner(s) == "tab" or sdk else "tab"
+    if how == "tab" and not may_tab:   # before anything is made
+        return Done(False).say(f"{name} would open in a tab: fork it from the daemon's machine", "warning"), None
+    refs = list(dict.fromkeys(refs))
+    bad = [r for r in refs if (i := store.item(sid, r)) is None
+           or i["status"] not in fork.MOVABLE.get(i["kind"], ()) or wheelhouse_item(i["answer"])]
+    if bad:
+        return Done(False).say(f"{', '.join(bad)} can't move: only a todo or blocked task, or an open "
+                               "question", "error"), None
+    try:
+        t = fork.tree(s["cwd"])
+        if branch and not t.linked:
+            raise ValueError(f"{s['cwd']} isn't in a linked git worktree")
+        if branch and not t.can_branch:
+            raise ValueError("git can't say where this repository's main checkout is, to put a new worktree "
+                             "under: fork into this worktree")
+        if branch and fork.branch_taken(t, branch):
+            raise ValueError(f"there's a branch {branch} already: name another")
+        if branch and fork.worktree_path(t, branch).exists():
+            raise ValueError(f"{fork.worktree_path(t, branch)} is there already: name another branch")
+    except ValueError as e:
+        return Done(False).say(str(e), "error"), None
+    return Done().say(f"forking {display_name(s)} as {name}"), ForkPlan(s, name, how, refs, branch, t, unique)
+
+
+def fork_copy(store: Store, sid: str, p: ForkPlan) -> tuple[str | None, str | None, str | None]:
+    """Fork's slow part (Hub.forking): the worktree, then the transcript's copy, each taken
+    away again if what follows fails. (its directory, the fork's id, None), or (None, None, why not)."""
+    s, cwd = p.s, p.s["cwd"]
+    try:
+        if p.branch:
+            cwd = fork.new_worktree(s["cwd"], p.t, p.branch)
+        try:
+            new = fork.copy(sid, s["cwd"], p.name, cwd)
+        except BaseException:
+            if p.branch:
+                fork.drop_worktree(p.t, p.branch)
+            raise
+    except FileNotFoundError:
+        return None, None, f"{display_name(s)} has no conversation to fork yet"
+    except Exception as e:   # git refused the branch, the transcript unreadable...
+        return None, None, f"couldn't fork {display_name(s)}: {e}"
+    made = (f"transcript {new}.jsonl" + (f", worktree {fork.worktree_path(p.t, p.branch)} on branch {p.branch}"
+                                         if p.branch else ""))
+    # kept in launch.log until forked says otherwise: a wheelhouse stopping before then
+    # leaves these behind, to clear up by hand
+    fork.log(store, f"fork of {sid} made {made}: if no line for {new} follows, they're left over")
+    return cwd, new, None
+
+
+def fork_finish(store: Store, sid: str, p: ForkPlan, cwd: str, new: str) -> "Done":
+    """Fork's last part (Hub.forked): the row, the items moved and what both sessions are told,
+    all undone (row, transcript, worktree and branch) if any of it fails; then the launch, which
+    failing leaves a whole fork to Relaunch. Its notices carry the parent (sid) and the fork (made)."""
+    s, name = p.s, p.name
+    titles = {r: i["title"] for r in p.refs if (i := store.item(sid, r)) is not None}
+
+    def said(text, severity="information", made=None):
+        return Done(severity == "information" or made is not None,
+                    [Event("notice", text, severity, sid, made)])
+
+    def tell(moved):
+        return [*([(sid, fork.told_parent(name, moved, titles))] if moved else []),
+                (new, fork.opening(display_name(s), name, moved, titles, p.branch or "", cwd,
+                                   bool(p.branch) and p.t.dirty))]
+    try:
+        store.create_session(cwd, name=name, ticket=s["ticket"], brief=s["brief"], sid=new, runner=p.how,
+                             model=s["model"], effort=s["effort"], unique=p.unique)
+        # the moves and both notices are one transaction: failing, it leaves the fork owning nothing
+        moved, left = store.move_items(sid, new, p.refs, name, tell)
+    except Exception as e:   # the parent forgotten meanwhile, a model no longer offered, a name taken...
+        if store.session(new) is not None and not store.items(new):
+            store.end(new)
+        fork.undo(new, p.t, p.branch)
+        fork.log(store, f"fork {new} failed ({e}): taken away again")
+        return said(f"couldn't fork {display_name(s)}: {e}", "error")
+    fork.log(store, f"fork {new} made, {name}, in {cwd}")
+    try:
+        (launch.open_host if p.how == "sdk" else launch.open_tab)(store, new, notice=False)
+    except Exception as e:   # wt.exe missing...: the fork stays, to Relaunch
+        store.fail_launch(new)
+        done = said(f"forked {name}, but it didn't start: {e}. Relaunch it", "error")
+        done.sid = new
+        return done
+    done = said(f"forked {display_name(s)} as {name}"
+                + (f", {len(moved)} item(s) moved to it" if moved else "")
+                + (f"; {', '.join(left)} changed meanwhile, so stayed" if left else ""),
+                "warning" if left else "information", made=new)
+    done.sid = new
+    return done
+
+
 def close_item(store: Store, sid: str, ref: str, closed: bool, status: str | None = None) -> "Done":
     """Hub.close, for a caller with no hub: the coordinator's tidy (#413) closes as Delete does."""
     item = store.item(sid, ref)
@@ -959,24 +1226,10 @@ class Hub:
         time), is stopped. finish_relaunches starts it again once the process has gone: a
         tab in a new tab. A host's session out in a shell tab goes back to its waiting host
         as that tab stops, which is its relaunch. Whether anything changed. own: the Relaunch's
-        own stop, once compacted (compacting_relaunch), never refused by its own op (#249)."""
-        if not own:
-            self.store.check_busy(sid, "relaunch")
-        s = self.row(sid)
-        if not liveness.is_alive(s["claude_pid"], s["claude_start"], s["boot_id"]):
-            return self.host_gone(sid, s, may_tab)   # gone meanwhile: nothing to stop
-        if (s["claude_pid"], s["claude_start"]) != host:
-            return Done(False).say(f"{display_name(s)} started again meanwhile: Relaunch again to stop "
-                                   f"{'this host' if runner(s) == 'sdk' and not s['shell'] else 'it'}", "warning")
-        try:
-            self.stop_process(s)
-        except OSError as e:
-            return Done(False).say(f"couldn't stop {display_name(s)}: {e}", "error")
-        if runner(s) == "sdk" and s["shell"]:   # its host takes it back as the tab stops
-            return Done().say(f"relaunching {display_name(s)}: its shell tab stops, and its host takes it back")
-        self.relaunch_under_way(sid, host, may_tab=may_tab)
-        return Done().say(f"relaunching {display_name(s)}: stopping its "
-                          f"{'host' if runner(s) == 'sdk' else 'Claude Code'}")
+        own stop, once compacted (compacting_relaunch), never refused by its own op (#249).
+        The module's stop_host, through this hub's open_session and its memory of a Relaunch."""
+        return stop_host(self.store, sid, host, self.open_session, may_tab, own,
+                         lambda i, h, m: self.relaunch_under_way(i, h, may_tab=m), self.stop_process)
 
     @staticmethod
     def stop_process(s) -> bool:
@@ -1140,6 +1393,7 @@ class Hub:
         already. A relaunch unparks, as one of a dead session does. One a hub started again
         found past its deadline (lapsed) is let go, its host not started: Relaunch is the
         person's. The hub does this by itself, so what happened goes to every listener."""
+        self.adopt_relaunches()
         for sid, (deadline, host) in list(self.relaunching.items()):
             s = next((x for x in self.sessions if x["id"] == sid), None)
             if s is None:   # ended meanwhile
@@ -1387,105 +1641,32 @@ class Hub:
         """A new session carrying on from this one's conversation (fork.py), named
         "<name> (fork)", run as this one is (a tab out of SDK mode), with its model and effort,
         in the same directory or, given branch, a new worktree on that new branch. The items
-        refs move to it, and this session is told which. What can be checked at once is; the
-        worktree and the transcript's copy, which can take a while, are made on a worker
-        thread (forking), and what happened then is announced."""
-        try:
-            self.store.check_busy(sid, "fork")
-        except Refused as e:
-            return Done(False).say(str(e), "warning")
-        s = self.row(sid)
-        name = f"{display_name(s)} (fork)"
-        how = runner(s) if runner(s) == "tab" or self.sdk else "tab"
-        if how == "tab" and not may_tab:   # before anything is made
-            return Done(False).say(f"{name} would open in a tab: fork it from the daemon's machine", "warning")
-        refs = list(dict.fromkeys(refs))
-        bad = [r for r in refs if (i := self.store.item(sid, r)) is None
-               or i["status"] not in fork.MOVABLE.get(i["kind"], ()) or wheelhouse_item(i["answer"])]
-        if bad:
-            return Done(False).say(f"{', '.join(bad)} can't move: only a todo or blocked task, or an open "
-                                   "question", "error")
-        try:
-            t = fork.tree(s["cwd"])
-            if branch and not t.linked:
-                raise ValueError(f"{s['cwd']} isn't in a linked git worktree")
-            if branch and not t.can_branch:
-                raise ValueError("git can't say where this repository's main checkout is, to put a new worktree "
-                                 "under: fork into this worktree")
-            if branch and fork.branch_taken(t, branch):
-                raise ValueError(f"there's a branch {branch} already: name another")
-            if branch and fork.worktree_path(t, branch).exists():
-                raise ValueError(f"{fork.worktree_path(t, branch)} is there already: name another branch")
-        except ValueError as e:
-            return Done(False).say(str(e), "error")
-        self.spawn(functools.partial(self.forking, sid, s, name, how, refs, branch, t, may_tab), "fork")
-        return Done().say(f"forking {display_name(s)} as {name}")
+        refs move to it, and this session is told which. What can be checked at once is
+        (fork_plan); the worktree and the transcript's copy, which can take a while, are made
+        on a worker thread (forking), and what happened then is announced."""
+        done, plan = fork_plan(self.store, self.sdk, sid, refs, branch, may_tab)
+        if plan is not None:
+            self.spawn(functools.partial(self.forking, sid, plan), "fork")
+        return done
 
-    def forking(self, sid: str, s, name: str, how: str, refs: list[str], branch: str | None, t, may_tab: bool) -> None:
-        """Fork's slow part, on a worker thread: the worktree, then the transcript's copy,
-        each taken away again if what follows fails. The rest is the hub's (forked)."""
-        cwd = s["cwd"]
-        try:
-            if branch:
-                cwd = fork.new_worktree(s["cwd"], t, branch)
-            try:
-                new = fork.copy(sid, s["cwd"], name, cwd)
-            except BaseException:
-                if branch:
-                    fork.drop_worktree(t, branch)
-                raise
-        except FileNotFoundError:
-            self.post(functools.partial(self.announce, f"{display_name(s)} has no conversation to fork yet", "error", sid=sid))
+    def forking(self, sid: str, plan: ForkPlan) -> None:
+        """Fork's slow part, on a worker thread (fork_copy). The rest is the hub's (forked)."""
+        cwd, new, why = fork_copy(self.store, sid, plan)
+        if why is not None:
+            self.post(functools.partial(self.announce, why, "error", sid=sid))
             return
-        except Exception as e:   # git refused the branch, the transcript unreadable...
-            self.post(functools.partial(self.announce, f"couldn't fork {display_name(s)}: {e}", "error", sid=sid))
-            return
-        made = (f"transcript {new}.jsonl" + (f", worktree {fork.worktree_path(t, branch)} on branch {branch}"
-                                             if branch else ""))
-        # kept in launch.log until forked says otherwise: a wheelhouse stopping before then
-        # leaves these behind, to clear up by hand
-        fork.log(self.store, f"fork of {sid} made {made}: if no line for {new} follows, they're left over")
         with self.forks_lock:
-            self.pending_forks[new] = (t, branch)
-        if self.post(functools.partial(self.forked, sid, s, name, how, refs, branch, t, cwd, new)) is False:
+            self.pending_forks[new] = (plan.t, plan.branch)
+        if self.post(functools.partial(self.forked, sid, plan, cwd, new)) is False:
             self.drop_pending_forks()   # the owner is closing: never to run
 
-    def forked(self, sid: str, s, name: str, how: str, refs: list[str], branch: str | None, t, cwd: str,
-               new: str) -> None:
-        """Fork's last part, on the hub's thread: the row, the items moved and what both
-        sessions are told, all undone (row, transcript, worktree and branch) if any of it
-        fails; then the launch, which failing leaves a whole fork to Relaunch."""
+    def forked(self, sid: str, plan: ForkPlan, cwd: str, new: str) -> None:
+        """Fork's last part, on the hub's thread (fork_finish), unless the owner closing took it away."""
         with self.forks_lock:
             if self.pending_forks.pop(new, None) is None:   # taken away already: the owner closing
                 return
-        titles = {r: i["title"] for r in refs if (i := self.store.item(sid, r)) is not None}
-
-        def tell(moved):
-            return [*([(sid, fork.told_parent(name, moved, titles))] if moved else []),
-                    (new, fork.opening(display_name(s), name, moved, titles, branch or "", cwd, bool(branch) and t.dirty))]
-        try:
-            self.store.create_session(cwd, name=name, ticket=s["ticket"], brief=s["brief"], sid=new, runner=how,
-                                      model=s["model"], effort=s["effort"])
-            # the moves and both notices are one transaction: failing, it leaves the fork owning nothing
-            moved, left = self.store.move_items(sid, new, refs, name, tell)
-        except Exception as e:   # the parent forgotten meanwhile, a model no longer offered...
-            if self.store.session(new) is not None and not self.store.items(new):
-                self.store.end(new)
-            fork.undo(new, t, branch)
-            fork.log(self.store, f"fork {new} failed ({e}): taken away again")
-            self.announce(f"couldn't fork {display_name(s)}: {e}", "error", sid=sid)
-            return
-        fork.log(self.store, f"fork {new} made, {name}, in {cwd}")
-        try:
-            (launch.open_host if how == "sdk" else launch.open_tab)(self.store, new, notice=False)
-        except Exception as e:   # wt.exe missing...: the fork stays, to Relaunch
-            self.store.fail_launch(new)
-            self.announce(f"forked {name}, but it didn't start: {e}. Relaunch it", "error", sid=sid)
-            return
-        self.announce(f"forked {display_name(s)} as {name}"
-                      + (f", {len(moved)} item(s) moved to it" if moved else "")
-                      + (f"; {', '.join(left)} changed meanwhile, so stayed" if left else ""),
-                      "warning" if left else "information", sid=sid, made=new)
+        for notice in fork_finish(self.store, sid, plan, cwd, new).notices:
+            self.emit(notice)
 
     def drop_pending_forks(self) -> None:
         """The owner closing (a daemon stopping, the app quitting): each fork made on a worker
@@ -1551,12 +1732,9 @@ class Hub:
     def rename(self, sid: str, name: str | None) -> Done:
         """Whether the name changed: not if cancelled (None) or the same. Never the
         coordinator's: it is always COORDINATOR_NAME (#420)."""
-        if name is None or name == self.row(sid)["name"]:
+        if name is None:
             return Done(False)
-        if is_coordinator(self.row(sid)):
-            return Done(False).say(f"the coordinator is always named {COORDINATOR_NAME}", "warning")
-        self.store.rename(sid, name)
-        return Done().say(f"renamed to {name}" if name else "name cleared: it shows its directory")
+        return rename(self.store, self.row(sid), name)
 
     # answers and queues
 
@@ -1667,14 +1845,7 @@ class Hub:
 
     def toggle_mode(self, sid: str) -> Done:
         s = self.row(sid)
-        new = "immediate" if mode(s) == "queued" else "queued"
-        self.store.set_mode(sid, new)
-        name = s["name"] or short(sid)
-        done = Done().say(f"{name}: answers now send as you submit them" if new == "immediate" else
-                          f"{name}: answers now queue until you send them (Ctrl+S or Send)")
-        if new == "immediate" and (n := len(self.store.drafts(sid))):
-            done.say(f"{n} answer(s) still queued for {name}: Ctrl+S or Send sends them")
-        return done
+        return set_mode(self.store, s, "immediate" if mode(s) == "queued" else "queued")
 
     @refusable
     def host_command(self, sid: str, what: str, notes: str | None = None, then: str | None = None) -> Done:
@@ -1682,50 +1853,30 @@ class Hub:
         carry instructions and what follows it (Store.command). Interrupt also cancels a
         Relaunch compacting first, whichever wheelhouse began it (the store's). Compact is
         refused for a session whose host isn't running: left in the store, the next host
-        would carry it out, on a cold cache."""
+        would carry it out, on a cold cache. The module's host_command, by this hub's status."""
         try:
             s = self.listed(sid)
         except SessionGone:
             return Done(False)
-        if what == "interrupt" and (done := self.abort_launch(sid, s)) is not None:   # hub-driven: here (#249)
-            return done
-        if what == "interrupt" and (aborted := self.store.abort(sid)) is not None:   # Q245: the op, nothing else
-            if aborted == ("handover", "opening"):
-                return Done(False).say(f"{display_name(s)} is being handed over to Claude Code in a shell already: "
-                                       "it can't be aborted now", "warning")
-            return Done().say(f"{display_name(s)}'s {ABORTED[aborted[0]]} aborted: it carries on as it was")
-        if what == "compact" and (runner(s) != "sdk" or s["shell"] or not self.running(sid)):
-            return Done(False).say(f"{display_name(s)} isn't running in the wheelhouse: nothing to {what}", "warning")
-        if what == "compact" and needs_relaunch(s):   # its host would never end the cycle (#244)
-            return Done(False).say(f"{display_name(s)} runs older wheelhouse code: Relaunch it, then Compact", "warning")
-        try:
-            self.store.command(sid, what, notes, then)
-        except SessionGone:
-            return Done(False)
-        done = Done().say({"interrupt": "interrupting",
-                           "compact": "compacting with your instructions" if notes else "compacting: asking what to keep",
-                           "shell": "opening a terminal tab"}[what])
-        stored = self.store.relaunches().get(sid)
-        if what == "interrupt" and stored is not None and stored[2] is not None:
-            self.relaunch_under_way(sid, None, ends="cancelled")
-            done.say("its Relaunch, waiting on Compact, is cancelled: it stays as it is", "warning")
-        return done
+        return host_command(self.store, s, what, self.running(sid), notes, then, self.forget_relaunch)
 
-    def abort_launch(self, sid: str, s) -> Done | None:
-        """Interrupt during a Relaunch stopping the host, or a launch starting (#249, section 4): done
-        here, never left as a command for a later host. Stopping: the signal can't be taken back, so
-        the new process is never started. Starting: the launch's op cancelled, its wake's send back
-        in the queue, and the new process stopped once it registers (sweep_ops). None for any other."""
-        if (op := self.store.abort_launch(sid)) is None:   # decided in the store, never on a stale row
-            return None
-        self.relaunching.pop(sid, None)   # the hub's memory of it goes with the store's
+    def forget_relaunch(self, sid: str) -> None:
+        """What this hub remembers of a Relaunch under way, let go (the store's record is the caller's)."""
+        self.relaunching.pop(sid, None)
         self.compacting.pop(sid, None)
         self.lapsed.discard(sid)
-        if op[1] == "stopping":
-            return Done().say(f"{display_name(s)}'s Relaunch aborted: its host had been asked to stop, so it "
-                              "stays stopped")
-        return Done().say(f"{display_name(s)}'s {'Relaunch' if op[0] == 'relaunch' else 'start'} aborted: "
-                          "it stops as soon as it has started")
+
+    def adopt_relaunches(self) -> None:
+        """The store's record of Relaunches made the hub's memory (finish_relaunches): one the
+        coordinator asked for (#428), whose MCP server has no hub, is taken up to finish; one this
+        hub remembers that the store no longer has (ended elsewhere: an Interrupt) is let go.
+        Compacting ones are compacting_relaunch's, which lets go of one cancelled elsewhere."""
+        stored = self.store.relaunches()
+        for sid in [i for i in self.relaunching if i not in stored and i not in self.compacting]:
+            self.forget_relaunch(sid)
+        for sid, (deadline, host, asked) in stored.items():
+            if sid not in self.relaunching and asked is None and self.store.relaunch_origin(sid) == COORDINATOR:
+                self.relaunching[sid] = (time.monotonic() + deadline - time.time(), host)
 
     def run_command(self, sid: str, ref: str, text: str, send: bool, now: bool = False) -> Done:
         """Run, from a command item's dialog (#257): the text, checked again (quickshell.check_command),
@@ -1813,21 +1964,7 @@ class Hub:
             s = self.listed(sid)
         except SessionGone:
             return Done(False)
-        if not self.hosted_now(s):
-            return Done(False).say(f"{display_name(s)} isn't running in the wheelhouse: nothing to ask", "warning")
-        self.store.ask_mcp(sid, do, server, **({"url": url} if url else {}))
-        if do == "check":
-            return Done()
-        done = Done().say({"reconnect": f"reconnecting {server}", "signin": f"starting {server}'s sign-in",
-                           "callback": f"finishing {server}'s sign-in"}[do])
-        if do == "reconnect" and ((mcp_servers(s) or {}).get(server) or {}).get("kind") == MCP_CONNECTOR:
-            others = [o["id"] for o in self.store.sessions()
-                      if o["id"] != sid and self.hosted_now(o) and server in (mcp_servers(o) or {})]
-            for o in others:
-                self.store.ask_mcp(o, "reconnect", server)
-            if others:
-                done.say(f"and in {len(others)} other session(s): a claude.ai sign-in is the account's")
-        return done
+        return ask_mcp(self.store, s, do, server, url, self.hosted_now)
 
     def set_model(self, sid: str, model: str) -> Done:
         """A hosted session's model: its host applies it live, and every launch passes it.
@@ -1839,21 +1976,7 @@ class Hub:
         return self.choose(sid, "effort", effort)
 
     def choose(self, sid: str, what: str, value: str) -> Done:
-        s = self.row(sid)
-        if runner(s) != "sdk":
-            return Done(False).say(f"{display_name(s)} runs in a tab: type /{what} there", "warning")
-        if not self.sdk:   # a host's session out of SDK mode runs on as it was set (features.py)
-            return Done(False).say(f"{display_name(s)}'s {what} can't be changed here", "warning")
-        same = models.field(s, what) == value
-        # still a choice, dated now, so a /model or /effort typed in a shell tab before it doesn't override it
-        (self.store.set_model if what == "model" else self.store.set_effort)(sid, value)
-        if same:
-            return Done(False)   # it's that already: nothing to apply or say
-        shown = models.name(value) or value
-        if s["shell"]:   # its host gave it to a shell tab: it launches with the column on taking it back
-            return Done().say(f"{display_name(s)}: {what} {shown} when the wheelhouse takes it back from its shell "
-                              f"tab, unless /{what} is typed there after this")
-        return Done().say(f"{display_name(s)}: {what} {shown}")
+        return choose(self.store, self.sdk, self.row(sid), what, value)
 
     def model_state(self, s) -> dict:
         """What a session runs on, for the stats pane. A hosted session's is what it is set

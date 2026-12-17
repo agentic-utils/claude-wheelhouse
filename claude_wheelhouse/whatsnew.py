@@ -469,6 +469,10 @@ FEATURES: tuple[Feature, ...] = (
             note="Ask the coordinator for a new session (\"spin me up a session to do X\") and it starts one in "
                  "the wheelhouse, in the directory you name, with your request, quoted, as its first prompt, and shows "
                  "you the brief it sent. It also unparks the sessions you ask it to, as Unpark does."),
+    Feature("coordinator-session-controls", UNRELEASED, ADVANCED, when="sdk",
+            note="Ask the coordinator to relaunch, compact, interrupt, rename or fork a session, change its send "
+                 "mode, model or effort, or reconnect one of its MCP servers, and it does what that button does, "
+                 "refusing what the button would. It never decides any of these for you."),
 )
 
 
