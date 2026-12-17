@@ -151,7 +151,10 @@ DECISION_FIELDS = (("why", "Why"),)
 # such tool, so the hub tells only a coordinator on this version or newer.
 # 38: the coordinator starts and unparks sessions the person asks for (#428): create_session,
 # unpark_sessions, and the protocol rules to use them. An older coordinator has neither.
-PROTOCOL_VERSION = 38
+# 39: the coordinator's other session controls (#428): relaunch_sessions, compact_session,
+# interrupt_session, rename_session, set_send_mode, set_model, set_effort, fork_session and
+# reconnect_mcp, and the protocol rule to use them. An older coordinator has none of them.
+PROTOCOL_VERSION = 39
 # the least time between two compactions a session asks for itself (request_compact), so a
 # confused one can't loop: seconds since its last accepted request
 MODEL_COMPACT_GAP = 30 * 60
@@ -920,7 +923,7 @@ class Store:
             if role and (other := db.execute("SELECT id, name FROM sessions WHERE role = ?", (role,)).fetchone()):
                 raise ValueError(f"there is a coordinator already, {other['name'] or other['id'][:8]}: "
                                  "Stop & Forget it before making another")
-            if unique and db.execute("SELECT 1 FROM sessions WHERE lower(name) = lower(?)", (name,)).fetchone():
+            if unique and self.taken(db, name):
                 raise ValueError(f"there is a session named {name!r} already: choose another name")
             db.execute(
                 "INSERT INTO sessions (id, name, ticket, brief, cwd, created_at, adopted, runner, model, effort, "
@@ -1463,7 +1466,7 @@ class Store:
                 self.move_op(db, sid, "handover", "completed", since=("requested", "opening"))
 
     def set_relaunch(self, sid: str, host: tuple | None, deadline: float = 0.0, asked: float | None = None,
-                     may_tab: bool = True, ends: str = "failed") -> None:
+                     may_tab: bool = True, ends: str = "failed", origin: str = "person") -> None:
         """A Relaunch under way: the host it stopped (or, compacting first, will stop once
         the session is compacted, the epoch second Compact was asked for in `asked`), (pid,
         start time), and the epoch second it gives up by, so a wheelhouse started again
@@ -1486,7 +1489,7 @@ class Store:
             if host:
                 state, within = "requested" if asked is not None else "stopping", deadline - time.time() + RELAUNCH_SLACK
                 if not self.move_op(db, sid, "relaunch", state, within, since=("requested", "stopping")):
-                    self.begin_op(db, sid, "relaunch", state, "person", within)
+                    self.begin_op(db, sid, "relaunch", state, origin, within)
             else:
                 self.move_op(db, sid, "relaunch", ends, since=("requested", "stopping"))
 
@@ -1496,6 +1499,12 @@ class Store:
         return {r["id"]: (deadline, (pid, start), (rest[1] if len(rest) > 1 else 0.0) if rest and rest[0] else None)
                 for r in self._all("SELECT id, relaunch FROM sessions WHERE relaunch IS NOT NULL")
                 for pid, start, deadline, *rest in [json.loads(r["relaunch"])]}
+
+    def relaunch_origin(self, sid: str) -> str | None:
+        """Who asked for the Relaunch under way (set_relaunch's origin: COORDINATOR for the
+        coordinator's relaunch_sessions, #428), or None with none."""
+        s = self.session(sid)
+        return s["op_origin"] if s is not None and s["op"] == "relaunch" and s["relaunch"] else None
 
     def relaunch_may_tab(self, sid: str) -> bool:
         """Whether the Relaunch under way may bring the session back in a tab: not one another
@@ -1542,11 +1551,26 @@ class Store:
         """The coordinator's row (#413), running or not, if there is one."""
         return self._one("SELECT * FROM sessions WHERE role = ?", (COORDINATOR,))
 
-    def rename(self, sid: str, name: str) -> None:
-        """A rename in the wheelhouse, the only place a session's name changes."""
+    def rename(self, sid: str, name: str, unique: bool = False) -> None:
+        """A rename in the wheelhouse, the only place a session's name changes. unique: refused
+        if another session has the name, in any case, checked in the write's transaction (the
+        coordinator's rename_session, #428, as create_session's)."""
         with self.tx() as db:
             self._require(db, sid)
+            if unique and self.taken(db, name, sid):
+                raise ValueError(f"there is a session named {name!r} already: choose another name")
             db.execute("UPDATE sessions SET name = ? WHERE id = ?", (name, sid))
+
+    @staticmethod
+    def taken(db, name: str, but: str | None = None) -> bool:
+        """Whether a session other than `but` has the name, in any case."""
+        return db.execute("SELECT 1 FROM sessions WHERE lower(name) = lower(?) AND id IS NOT ?",
+                          (name, but)).fetchone() is not None
+
+    def name_taken(self, name: str) -> bool:
+        """Whether any session has the name, in any case (Hub's fork_plan, unique)."""
+        with self.tx() as db:
+            return self.taken(db, name)
 
     def set_synopsis(self, sid: str, text: str) -> None:
         with self.tx() as db:
