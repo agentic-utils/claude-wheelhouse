@@ -92,13 +92,13 @@ def table_model(named: str) -> str | None:
     """A model as Claude Code 2.1 names one it set, as the table's pinned id: by display
     name (Haiku 5.5, Opus 5.5 (1M context), Opus 5.5 (default), Sonnet 5.5[1m]), by id
     (claude-sonnet-5-5, claude-opus-5-5[1m]), or by an alias with its id in brackets (haiku
-    (claude-haiku-5-5)). None for one off the table."""
+    (claude-haiku-5-5)). None for one neither the catalogue nor the built-in table knows."""
     m = NAMED.fullmatch(named.strip())
     for part in (m[1], m[2]) if m else ():
         part = (part or "").strip()
-        if (pinned := models.pinned(part)) in models.BY_ID:
+        if models.known(pinned := models.pinned(part)):   # the catalogue's, or the built-in table's (#434)
             return pinned
-        if found := next((x.id for x in models.MODELS if x.name == part.split("[")[0]), None):
+        if found := models.by_name(part.split("[")[0]):
             return found
     return None
 

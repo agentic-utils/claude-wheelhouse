@@ -782,6 +782,7 @@ class Store:
         # one connection, possibly many threads (the MCP server runs tools in worker threads)
         self.lock = threading.RLock()
         self.mine = threading.local()   # rows each thread's committed transactions changed (written)
+        models.read_from(lambda: self.setting(models.CATALOGUE))   # Claude Code's models (#434)
         with self.tx() as db:   # one transaction, so processes starting together can't both migrate
             for statement in SCHEMA.split(";"):
                 if statement.strip():
@@ -2638,6 +2639,11 @@ class Store:
         with self.tx() as db:
             db.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
                        "ON CONFLICT (key) DO UPDATE SET value = excluded.value", (key, value))
+
+    def set_model_catalogue(self, entries: list) -> None:
+        """Claude Code's models (get_server_info's), read now: what models.py offers and accepts
+        from here on (#434). ValueError, and the last kept, if it offers none."""
+        self.set_setting(models.CATALOGUE, models.stored(entries))
 
     def clear_setting(self, key: str) -> None:
         with self.tx() as db:

@@ -3873,7 +3873,7 @@ class NewSession(Dialog):
     def made_of(self) -> tuple:   # cheap, on Alt+N's path: the settings' sources, not the settings read
         client = self.app.client
         return (client.sdk, client.elsewhere, os.environ.get(f"WHEELHOUSE_{features.SESSION_DIR_KEY}"),
-                os.environ.get("WHEELHOUSE_RUNNER"), features.env_stamp())
+                os.environ.get("WHEELHOUSE_RUNNER"), features.env_stamp(), json.dumps(client.model_choices()))
 
     def compose(self) -> ComposeResult:
         # on another machine's daemon (--connect): its directories aren't this machine's, to
@@ -3894,10 +3894,12 @@ class NewSession(Dialog):
             yield Input(value=tour.get("name", ""), placeholder="name (optional)", id="name")
             yield Input(placeholder="ticket: #42, owner/repo#42 or ABC-123 (optional)", id="ticket")
             yield UndoInBounds(tour.get("brief", ""), id="brief")
-            with Horizontal(id="model-row"):   # Sonnet 5.5 at high unless changed (Q50)
-                model = tour.get("model", models.DEFAULT_MODEL)
-                yield Select([(m.name, m.id) for m in models.MODELS], value=model, allow_blank=False, id="model")
-                yield Select([(e, e) for e in models.EFFORTS], value=tour.get("effort", models.default_effort(model)),
+            with Horizontal(id="model-row"):   # what sonnet resolves to, at high, unless changed (Q50, #434)
+                self.choices = {m["id"]: m for m in json.loads(self.made[-1])["models"]}
+                model = tour.get("model", json.loads(self.made[-1])["default"])
+                model = model if model in self.choices else next(iter(self.choices))
+                yield Select([(m["name"], i) for i, m in self.choices.items()], value=model, allow_blank=False, id="model")
+                yield Select(self.effort_options(model), value=self.effort_for(model, tour.get("effort")),
                              allow_blank=False, id="effort")
             if sdk:   # the runner choice: SDK mode only (features.py, EXPERIMENTAL)
                 yield Checkbox("Open in a terminal tab instead of the wheelhouse",
@@ -3921,10 +3923,22 @@ class NewSession(Dialog):
                             "model": self.query_one("#model", Select).value,
                             "effort": self.query_one("#effort", Select).value})
 
+    def effort_options(self, model: str) -> list[tuple[str, str]]:
+        return [(e, e) for e in self.choices[model]["efforts"]]
+
+    def effort_for(self, model: str, effort: str | None = None) -> str:
+        """effort if the model offers it, else the model's default (Q54)."""
+        return effort if effort in self.choices[model]["efforts"] else self.choices[model]["effort"]
+
     @on(Select.Changed, "#model")
     def model_picked(self, event: Select.Changed) -> None:
-        """Another model: Effort goes to that model's default (Q54), and can be set again."""
-        self.query_one("#effort", Select).value = models.default_effort(event.value)
+        """Another model: Effort goes to that model's default (Q54), from the levels it offers,
+        and can be set again."""
+        if event.value not in self.choices:
+            return
+        effort = self.query_one("#effort", Select)
+        effort.set_options(self.effort_options(event.value))
+        effort.value = self.effort_for(event.value)
 
     @on(Button.Pressed, "#cancel")
     def cancel(self) -> None:
@@ -4170,15 +4184,20 @@ class ChooseModel(Dialog):
     as it was. Says first that the cache goes with the old model (Q52)."""
     ACTION = "ok"
 
-    def __init__(self, name: str, current: str | None):
+    def __init__(self, name: str, current: str | None, choices: dict | None = None):
         super().__init__()
         self.name_, self.current = name, current
+        choices = choices or models.catalogue()
+        # those offered (#434), and the session's own even if Claude Code no longer offers it
+        self.offered = [(m["id"], m["name"]) for m in choices["models"]]
+        if current and current not in dict(self.offered):
+            self.offered.append((current, choices.get("names", {}).get(current) or models.name(current) or current))
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
             yield Label(f"MODEL · {self.name_}", classes="dialog-title", markup=False)
             yield Label(MODEL_WARNING, classes="dialog-prompt", id="model-warning")
-            yield OptionList(*[f"{m.name}{' (now)' if m.id == self.current else ''}" for m in models.MODELS],
+            yield OptionList(*[f"{label}{' (now)' if i == self.current else ''}" for i, label in self.offered],
                              id="models")
             with Horizontal(classes="buttons"):
                 yield Button("Change", variant="warning", id="ok")
@@ -4186,7 +4205,7 @@ class ChooseModel(Dialog):
 
     def on_mount(self) -> None:
         options = self.query_one("#models", OptionList)
-        ids = [m.id for m in models.MODELS]
+        ids = [i for i, _ in self.offered]
         options.highlighted = ids.index(self.current) if self.current in ids else 0
         self.set_focus(options)
 
@@ -4194,7 +4213,7 @@ class ChooseModel(Dialog):
     @on(Button.Pressed, "#ok")
     def ok(self) -> None:
         at = self.query_one("#models", OptionList).highlighted
-        self.action_answer(None if at is None else models.MODELS[at].id)
+        self.action_answer(None if at is None else self.offered[at][0])
 
     @on(Button.Pressed, "#cancel")
     def cancel(self) -> None:
@@ -10994,7 +11013,7 @@ class WheelhouseApp(App):
         if sid:
             s = self.row(sid)
             current = models.field(s, "model") or models.field(s, "applied_model")
-            self.push_screen(ChooseModel(display_name(s), current), lambda model: self.change_model(sid, model))
+            self.push_screen(ChooseModel(display_name(s), current, self.client.model_choices()), lambda model: self.change_model(sid, model))
 
     @session_action
     def change_model(self, sid: str, model: str | None) -> None:

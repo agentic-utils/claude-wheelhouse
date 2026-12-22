@@ -24,7 +24,7 @@ import uuid
 from typing import Callable, NamedTuple
 from urllib.parse import quote
 
-from . import adopt, api, auth, docroots, features, fingerprint, fork, plan_usage, served, transcript_usage, tutorial
+from . import adopt, api, auth, docroots, features, fingerprint, fork, models, plan_usage, served, transcript_usage, tutorial
 from .hub import RUNNING, Done, Event, Hub, host_context, requested
 from .store import NOTES_SEEN, TOUR_AT, SessionGone, inbox_rank, is_coordinator, standing
 
@@ -1114,6 +1114,19 @@ class RemoteClient:
                 with self.lock:
                     self.asides.pop(0)
                     self.lock.notify_all()
+
+    MODELS_EVERY = 600.0   # seconds a read of GET /models is kept (#434)
+    models_read: tuple[float, dict] | None = None
+
+    def model_choices(self) -> dict:
+        """GET /models, read again once MODELS_EVERY old; the last read (or the built-in
+        table) if the daemon can't say."""
+        if self.models_read is None or time.monotonic() - self.models_read[0] > self.MODELS_EVERY:
+            try:
+                self.models_read = (time.monotonic(), self.get("/models"))
+            except Exception:
+                return self.models_read[1] if self.models_read else models.catalogue()
+        return self.models_read[1]
 
     def steps_table(self) -> dict:
         return self.get("/settings/steps")

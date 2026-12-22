@@ -127,7 +127,7 @@ does: hosted in the wheelhouse with SDK mode on, otherwise in a Windows Terminal
 Claude Code asks whether you trust the demo's folder, say yes in its tab. It always starts
 afresh (any earlier tutorial is ended), in its own scratch directory,
 `claude-wheelhouse-tutorial/` next to the database. It is a real Claude Code session on
-Sonnet 5.5 at high effort, and costs a few cents' worth of tokens on your Claude Code
+Sonnet (the newest your Claude Code offers) at high effort, and costs a few cents' worth of tokens on your Claude Code
 account. The tutorial's session is whichever one runs in that directory, so don't start a
 session of your own there: starting the tutorial, or `make tutorial`, would end yours too,
 items and all.
@@ -597,8 +597,9 @@ session.
   (when Claude Code offers a rule) and deny. When you answer that question, or say so in chat ("allow
   Norgro's merge"), it answers the prompt as your buttons would. It never answers one you haven't, and
   it closes its question when you answer the prompt in its own session instead.
-  The model is Sonnet 5.5, Opus 5.5, Haiku 5.5 or Fable 5.1 (Sonnet 5.5 unless changed), and the effort
-  any level from low to max, starting at the model's default (high; xhigh for Haiku). Every launch of the
+  The models offered are those your Claude Code lists (what `opus`, `sonnet`, `haiku` and `fable`
+  resolve to, so a new release shows up by itself; the default is Sonnet's), and the effort any
+  level the model offers, starting at the model's default (high; xhigh for Haiku). Every launch of the
   session passes both, Relaunch included; to change them while it runs, use `/model` and
   `/effort` in its tab.
   Browse… picks the directory from a tree (Enter opens a folder, Backspace goes up,

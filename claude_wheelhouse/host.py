@@ -545,6 +545,11 @@ class Host:
             self.store.set_applied(self.sid, *self.applied)
         except Exception as e:   # a nicety at start: never worth the session
             print(f"{now()} get_settings at start failed: {e}", file=sys.stderr, flush=True)
+        try:   # Claude Code's models, for every picker (#434): the last read kept if this fails
+            info = await self.client.get_server_info()
+            await self.steady(self.store.set_model_catalogue, (info or {}).get("models") or [])
+        except Exception as e:
+            print(f"{now()} model catalogue not read: {e}", file=sys.stderr, flush=True)
         # Claude Code is connected: a locked database mustn't stop it now. The line is only
         # said, so one not written is said again on the next poll (unsaid)
         await self.say("starting")

@@ -2139,6 +2139,10 @@ class Hub:
         if s is not None and (runner(s) == "tab" or s["shell"]):
             transcript_usage.carry(self.store, follower.sid, follower.snap)
 
+    def model_choices(self) -> dict:
+        """The models and efforts the dialogs offer (models.catalogue, GET /models, #434)."""
+        return models.catalogue()
+
     def steps_table(self) -> dict:
         """The session steps' switches, for the dialogs (steps.table)."""
         return steps.table(self.store, self.sdk)
