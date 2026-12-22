@@ -1,5 +1,7 @@
 """The models and effort levels offered (models.py, .plan/model-effort.md)."""
 
+import asyncio
+
 import pytest
 
 from claude_wheelhouse import models
@@ -78,7 +80,7 @@ def test_the_aliases_models_are_offered(live):
     ("claude-opus-5-6", True, "an alias's model"),
     ("claude-opus-5-5", True, "an older pinned id Claude Code still lists (Q49)"),
     ("claude-haiku-4-5-20251001", True, "a dated one"),
-    ("claude-fable-5-1", False, "the built-in table's, once a catalogue doesn't list it"),
+    ("claude-fable-5-1", True, "the built-in table's, even once a catalogue doesn't list it"),
     ("opus", False, "an alias isn't a pinned id"),
     ("default", False, "nor is default"),
 ])
@@ -164,3 +166,61 @@ def test_refresh(tmp_path, monkeypatch, stored, fetched, read, desc):
     assert bool(said) == isinstance(fetched, Exception), desc
     assert models.default_model() == ("claude-sonnet-5-6" if read else
                                       "claude-opus-5-6" if stored else models.DEFAULT_MODEL), desc
+
+
+@pytest.mark.parametrize("requested, served, expected, desc", [
+    (None, "claude-opus-5-6-20261201", "claude-opus-5-6", "a dated id: its model, never the bare claude-opus-5"),
+    (None, "claude-opus-5-6", "claude-opus-5-6", "an exact id"),
+    (None, "claude-opus-5", "claude-opus-5", "the bare id itself"),
+    (None, "claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", "a catalogue id that is dated itself"),
+    (None, "claude-opus-5-6-preview", None, "any other suffix names no model"),
+    (None, None, None, "nothing answered"),
+    ("claude-opus-5-6[1m]", "claude-opus-5", "claude-opus-5-6", "the model asked for wins, pinned"),
+])
+def test_ran_as(tmp_path, requested, served, expected, desc):
+    store = Store(tmp_path / "ran.db")
+    store.set_model_catalogue(LIVE_MODELS + [{"value": "claude-opus-5", "resolvedModel": "claude-opus-5",
+                                              "displayName": "Opus 5"}])
+    assert models.ran_as(requested, served) == expected, desc
+
+
+@pytest.mark.parametrize("model, keep, ok, desc", [
+    ("claude-fable-5-1", (), True, "the built-in table's, off the catalogue"),
+    ("claude-opus-9", ("claude-opus-9",), True, "a session's own, kept"),
+    ("claude-opus-9", (), False, "anyone else's"),
+])
+def test_check_model_keeps(live, model, keep, ok, desc):
+    if ok:
+        assert models.check_model(model, keep) == model, desc
+    else:
+        with pytest.raises(ValueError):
+            models.check_model(model, keep)
+
+
+def test_fetch_times_out_and_lets_the_process_go(monkeypatch):
+    import claude_agent_sdk
+    gone = []
+
+    class Hung:
+        def __init__(self, options=None):
+            pass
+
+        async def connect(self):
+            await asyncio.sleep(10)
+
+        async def disconnect(self):
+            gone.append(True)
+
+    monkeypatch.setattr(claude_agent_sdk, "ClaudeSDKClient", Hung)
+    monkeypatch.setattr(models, "FETCH_TIMEOUT", 0.05)
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(models.fetch())
+    assert gone == [True]
+
+
+def test_names_learnt_from_a_daemon():
+    models.learn({"claude-opus-5-6": "Opus 5.6"})
+    try:
+        assert models.name("claude-opus-5-6[1m]") == "Opus 5.6"
+    finally:
+        models._names.clear()

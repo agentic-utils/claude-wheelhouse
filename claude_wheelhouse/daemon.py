@@ -1301,7 +1301,8 @@ class Daemon:
                 raise Refused(400, f"do must be one of {', '.join(MCP_DOS)}")
             return hub.mcp(sid, do, text(body, "server", False) or "", text(body, "url", False))
         if action == "model":
-            return hub.set_model(sid, models.check_model(text(body, "model")))
+            s = self.store.session(sid)
+            return hub.set_model(sid, models.check_model(text(body, "model"), models.own(s) if s is not None else ()))
         if action == "effort":
             return hub.set_effort(sid, models.check_effort(text(body, "effort")))
         if action == "shell":   # the host hands the session to a tab

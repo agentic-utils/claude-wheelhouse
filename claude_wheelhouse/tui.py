@@ -3873,7 +3873,8 @@ class NewSession(Dialog):
     def made_of(self) -> tuple:   # cheap, on Alt+N's path: the settings' sources, not the settings read
         client = self.app.client
         return (client.sdk, client.elsewhere, os.environ.get(f"WHEELHOUSE_{features.SESSION_DIR_KEY}"),
-                os.environ.get("WHEELHOUSE_RUNNER"), features.env_stamp(), json.dumps(client.model_choices()))
+                os.environ.get("WHEELHOUSE_RUNNER"), features.env_stamp(),
+                json.dumps({k: v for k, v in client.model_choices().items() if k != "fetched_at"}))
 
     def compose(self) -> ComposeResult:
         # on another machine's daemon (--connect): its directories aren't this machine's, to
@@ -4333,13 +4334,14 @@ class McpServers(Dialog):
         self.action_answer(None)
 
 
-def info_rows(info: dict) -> list[tuple[str, str, bool]]:
-    """The session info's rows (Hub.session_info): (label, value, whether it warns)."""
+def info_rows(info: dict, names: dict | None = None) -> list[tuple[str, str, bool]]:
+    """The session info's rows (Hub.session_info): (label, value, whether it warns). names: the
+    daemon's models' (client.model_choices), as this process may have no catalogue of its own."""
     def when(at: str | None) -> str:
         return f"{at[:16].replace('T', ' ')}Z" if at else "not recorded"
     mode = info["mode"] + (", in a shell tab" if info["shell"] else "")
     pending = f" ({info['pending']})" if info.get("pending") else ""
-    model = " · ".join(x for x in (models.name(info["model"]) or info["model"], info["effort"]) if x) or "not known"
+    model = " · ".join(x for x in ((names or {}).get(info["model"]) or models.name(info["model"]) or info["model"], info["effort"]) if x) or "not known"
     if info["mcp_code"] is None:
         mcp = ("not recorded: started on code from before this was tracked" if info["running"] else "not running")
     else:
@@ -4372,7 +4374,7 @@ class SessionInfo(Dialog):
 
     def compose(self) -> ComposeResult:
         text = Text()
-        for i, (label, value, warns) in enumerate(info_rows(self.info)):
+        for i, (label, value, warns) in enumerate(info_rows(self.info, self.app.client.model_choices().get("names"))):
             text.append(("\n" if i else "") + f"{label:<11}", style="#7f7f7f")
             text.append(value, style="bold #ffd300" if warns else "")
         with Vertical(id="dialog"):

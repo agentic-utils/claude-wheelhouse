@@ -77,7 +77,7 @@ def test_model_choices_are_the_daemons_and_kept_a_while(store, served):
         assert c.model_choices()["default"] == "claude-sonnet-5-5", "the built-in table, before any read"
         store.set_model_catalogue(LIVE_MODELS)
         assert c.model_choices()["default"] == "claude-sonnet-5-5", "the last read kept"
-        c.models_read = (c.models_read[0] - RemoteClient.MODELS_EVERY - 1, c.models_read[1])
+        c.models_read = (0.0, c.models_read[1])
         assert c.model_choices()["default"] == "claude-sonnet-5-6", "read again once old"
     finally:
         c.disconnect()

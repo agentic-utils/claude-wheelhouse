@@ -10,7 +10,9 @@ never changes model by itself (Q49); any id in the catalogue is accepted, so a s
 to an older model keeps it. Before any catalogue is read, the built-in table (MODELS) stands in."""
 
 import asyncio
+import contextlib
 import json
+import re
 import shutil
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -37,6 +39,7 @@ TIER_EFFORT = {"haiku": "xhigh"}   # a family's default effort, else high (Q54)
 
 CATALOGUE = "model_catalogue"   # settings: {"fetched_at": UTC ISO, "models": get_server_info's}
 STALE = timedelta(hours=24)     # the daemon reads it again at start once it is this old
+FETCH_TIMEOUT = 60.0            # seconds the daemon's read may take, connect included
 
 
 @dataclass(frozen=True)
@@ -138,11 +141,15 @@ async def fetch() -> list:
     SDK's bundled copy, which lags)."""
     from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
     client = ClaudeSDKClient(options=ClaudeAgentOptions(cli_path=shutil.which("claude")))
-    await client.connect()
-    try:
+
+    async def read() -> list:
+        await client.connect()
         return ((await client.get_server_info()) or {}).get("models") or []
-    finally:
-        await client.disconnect()
+    try:
+        return await asyncio.wait_for(read(), FETCH_TIMEOUT)
+    finally:   # connected or not, timed out or not: the process goes
+        with contextlib.suppress(Exception):
+            await client.disconnect()
 
 
 def refresh(store, log=print) -> bool:
@@ -170,9 +177,11 @@ def default_model() -> str:
     return current().default
 
 
-def check_model(model: str) -> str:
+def check_model(model: str, keep=()) -> str:
+    """model if Claude Code's catalogue or the built-in table has it, or it is in keep (a
+    session's own: fork, or choosing it again, after the catalogue dropped it)."""
     cat = current()
-    if model not in cat.accepted:
+    if model not in cat.accepted and model not in BY_ID and model not in keep:
         raise ValueError(f"model must be one of {', '.join(m.id for m in cat.offered)}"
                          f"{' (or another pinned id Claude Code lists)' if len(cat.accepted) > len(cat.offered) else ''}, "
                          f"not {model!r}")
@@ -196,12 +205,21 @@ def default_effort(model: str) -> str:
     return found.effort if found else "high"
 
 
+_names: dict = {}   # names a daemon's GET /models gave this process, which has no store (learn)
+
+
+def learn(names: dict) -> None:
+    """The names a daemon's catalogue gives (a remote TUI's, client.model_choices), for name."""
+    _names.update(names)
+
+
 def name(model: str | None) -> str | None:
-    """A model's display name: the catalogue's (or the fallback's), else None (an id from
-    elsewhere). A transcript's requested model may carry a suffix (claude-opus-5-5[1m]): it is
-    the same model."""
-    found = current().known.get((model or "").split("[")[0])
-    return found.name if found else None
+    """A model's display name: the catalogue's (or the fallback's, or one learnt from the
+    daemon), else None (an id from elsewhere). A transcript's requested model may carry a suffix
+    (claude-opus-5-5[1m]): it is the same model."""
+    base = (model or "").split("[")[0]
+    found = current().known.get(base)
+    return found.name if found else _names.get(base)
 
 
 def by_name(text: str) -> str | None:
@@ -221,6 +239,9 @@ def known(model: str) -> bool:
     return model in current().known
 
 
+DATED = re.compile(r"-\d{8}$")   # a response id's date suffix
+
+
 def ran_as(requested: str | None, served: str | None) -> str | None:
     """What a transcript says a session ran on, as a launch would pass it: the model it asked
     for (pinned), else the known id for the one that answered (a dated response id,
@@ -228,8 +249,8 @@ def ran_as(requested: str | None, served: str | None) -> str | None:
     model to launch."""
     if requested:
         return pinned(requested)
-    ids = sorted(current().known, key=len, reverse=True)   # claude-opus-5 after claude-opus-5-5
-    return next((i for i in ids if served and (served == i or served.startswith(i + "-"))), None)
+    known = current().known   # an exact id (claude-haiku-4-5-20251001 is one), else the id less its date:
+    return next((i for i in (served, DATED.sub("", served or "")) if i and i in known), None)   # never claude-opus-5
 
 
 def chosen(model: str | None, effort: str | None) -> tuple[str, str]:
@@ -248,6 +269,12 @@ def catalogue() -> dict:
                        for m in cat.offered],
             "names": {i: m.name for i, m in cat.known.items()},
             "efforts": list(EFFORTS), "default": cat.default, "fetched_at": cat.fetched_at}
+
+
+def own(session) -> tuple:
+    """A session's own models, which check_model keeps taking for it (keep) after Claude Code's
+    catalogue drops them: what it is set to and what its host last applied."""
+    return tuple(m for m in (field(session, "model"), field(session, "applied_model")) if m)
 
 
 def field(session, key: str):

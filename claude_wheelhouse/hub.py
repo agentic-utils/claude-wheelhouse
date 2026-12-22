@@ -330,6 +330,9 @@ def choose(store: Store, sdk: bool, s, what: str, value: str) -> "Done":
     same = models.field(s, what) == value
     # still a choice, dated now, so a /model or /effort typed in a shell tab before it doesn't override it
     (store.set_model if what == "model" else store.set_effort)(sid, value)
+    effort = models.field(s, "effort")
+    if what == "model" and effort and effort not in (offers := models.efforts(value)):
+        store.set_effort(sid, models.clamp(effort, offers))   # the nearest level below it the model offers
     if same:
         return Done(False)   # it's that already: nothing to apply or say
     shown = models.name(value) or value
@@ -454,10 +457,10 @@ def fork_finish(store: Store, sid: str, p: ForkPlan, cwd: str, new: str) -> "Don
                                    bool(p.branch) and p.t.dirty))]
     try:
         store.create_session(cwd, name=name, ticket=s["ticket"], brief=s["brief"], sid=new, runner=p.how,
-                             model=s["model"], effort=s["effort"], unique=p.unique)
+                             model=s["model"], effort=s["effort"], unique=p.unique, keep=models.own(s))
         # the moves and both notices are one transaction: failing, it leaves the fork owning nothing
         moved, left = store.move_items(sid, new, p.refs, name, tell)
-    except Exception as e:   # the parent forgotten meanwhile, a model no longer offered, a name taken...
+    except Exception as e:   # the parent forgotten meanwhile, a name taken...
         if store.session(new) is not None and not store.items(new):
             store.end(new)
         fork.undo(new, p.t, p.branch)
