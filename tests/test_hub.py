@@ -14,6 +14,8 @@ from claude_wheelhouse.hub import Hub
 from claude_wheelhouse import store as store_mod
 from claude_wheelhouse.store import PROTOCOL_VERSION, Store, Busy, SessionGone, compacting_now, mode as store_mode
 
+from conftest import LIVE_MODELS
+
 real_open_session = launch.open_session   # before any test stubs it
 
 
@@ -1622,7 +1624,6 @@ def test_fork_refused(hub, store, sid, tmp_path, claude_home, opened, refs, bran
     ("branch taken", "there's a branch feat/x-fork already", "the branch named exists: refused at once"),
     ("place", "couldn't fork feat: no room", "the copy can't be put in the new worktree's folder"),
     ("parent forgotten", "couldn't fork feat", "the parent forgotten while the copy was made"),
-    ("model gone", "couldn't fork feat", "the parent's model no longer offered: the row refused"),
     ("notice fails", "couldn't fork feat: no ink", "a notice failing: the moves go back with it, nothing lost"),
 ])
 def test_a_fork_that_fails_leaves_nothing_behind(store, worktree, claude_home, opened, monkeypatch, fails, said, desc):
@@ -1637,8 +1638,6 @@ def test_a_fork_that_fails_leaves_nothing_behind(store, worktree, claude_home, o
         monkeypatch.setattr(fork_mod, "place", lambda new, cwd: (_ for _ in ()).throw(OSError("no room")))
     if fails == "notice fails":
         monkeypatch.setattr(fork_mod, "opening", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no ink")))
-    if fails == "model gone":
-        store.db.execute("UPDATE sessions SET model = 'claude-gone-1' WHERE id = ?", (sid,))
     parent_items(store, sid)
     spawn = (lambda work, group: (store.end(sid), work())) if fails == "parent forgotten" else None
     hub = Hub(store, spawn=spawn)
@@ -1715,6 +1714,33 @@ def test_fork_runs_as_its_parent(store, sid, tmp_path, claude_home, opened, pare
     [f] = forks(store, sid)
     assert opened == [(how, f["id"], False)] and f["runner"] == runs, desc
     assert f["model"] == "claude-opus-5-5", f"{desc}: with the parent's model"
+
+
+def test_a_fork_keeps_a_model_claude_code_no_longer_lists(store, sid, tmp_path, claude_home, opened):
+    """#434: the parent's own model is taken for its fork, and chosen again for it, once the
+    catalogue drops it; another session can't pick it."""
+    store.set_model_catalogue(LIVE_MODELS)
+    store.set_model(sid, "claude-opus-5-6")
+    store.set_model_catalogue([e for e in LIVE_MODELS if e["resolvedModel"] != "claude-opus-5-6"])
+    claude_home(sid, str(tmp_path))
+    Hub(store, sdk=False).fork(sid, [])
+    [f] = forks(store, sid)
+    assert f["model"] == "claude-opus-5-6", "the fork runs on its parent's model"
+    store.set_model(f["id"], "claude-opus-5-6")   # the Model action's "(now)": still taken
+    with pytest.raises(ValueError, match="model must be one of"):
+        store.create_session(str(tmp_path), model="claude-opus-5-6")
+
+
+@pytest.mark.parametrize("model, effort, after, desc", [
+    ("claude-haiku-5-5", "max", "high", "clamped to the nearest level below that the model offers"),
+    ("claude-haiku-5-5", "medium", "medium", "one it offers: as it was"),
+    ("claude-opus-5-6", "max", "max", "every level offered"),
+])
+def test_a_model_change_clamps_the_effort(store, tmp_path, model, effort, after, desc):
+    store.set_model_catalogue(LIVE_MODELS)
+    sid = store.create_session(str(tmp_path), runner="sdk", model="claude-sonnet-5-6", effort=effort)
+    Hub(store, sdk=True).set_model(sid, model)
+    assert (store.session(sid)["model"], store.session(sid)["effort"]) == (model, after), desc
 
 
 def test_fork_plan_offers_open_questions_and_todo_and_blocked_tasks(hub, store, sid):

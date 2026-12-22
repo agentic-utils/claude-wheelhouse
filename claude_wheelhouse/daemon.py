@@ -518,7 +518,7 @@ class Daemon:
             Route("/order/items", self.command(self.order_items), methods=["POST"]),
             Route("/order/sessions", self.command(self.order_sessions), methods=["POST"]),
             Route("/fs", self.query(self.folders)),
-            Route("/models", self.query(lambda request: models.catalogue(), run=None)),
+            Route("/models", self.query(lambda request: models.catalogue())),   # reads the store's catalogue
             Route("/events", self.events),
             # what the TUI needs beyond the sketch (phase 2c)
             Route("/hello", self.query(self.hello, run=None)),
@@ -1301,7 +1301,8 @@ class Daemon:
                 raise Refused(400, f"do must be one of {', '.join(MCP_DOS)}")
             return hub.mcp(sid, do, text(body, "server", False) or "", text(body, "url", False))
         if action == "model":
-            return hub.set_model(sid, models.check_model(text(body, "model")))
+            s = self.store.session(sid)
+            return hub.set_model(sid, models.check_model(text(body, "model"), models.own(s) if s is not None else ()))
         if action == "effort":
             return hub.set_effort(sid, models.check_effort(text(body, "effort")))
         if action == "shell":   # the host hands the session to a tab
@@ -1471,6 +1472,10 @@ def main(address: str = ADDRESS, port: int = features.PORT, names=(), start_pipe
                             listening=functools.partial(announce, lock, url))
             daemon.stop = functools.partial(server.handle_exit, signal.SIGTERM, None)
             print(f"wheelhouse daemon (pid {os.getpid()}) on {url}, state in {store.path.parent}", flush=True)
+            # Claude Code's models, read on a thread of their own with a store of their own (#434)
+            threading.Thread(target=models.refresh, args=(Store(store.path),),
+                             kwargs={"log": lambda line: print(f"wheelhouse daemon: {line}", file=sys.stderr, flush=True)},
+                             name="model-catalogue", daemon=True).start()
             server.run(sockets=[sock])
     finally:
         lock.close()

@@ -782,6 +782,7 @@ class Store:
         # one connection, possibly many threads (the MCP server runs tools in worker threads)
         self.lock = threading.RLock()
         self.mine = threading.local()   # rows each thread's committed transactions changed (written)
+        models.read_from(lambda: self.setting(models.CATALOGUE))   # Claude Code's models (#434)
         with self.tx() as db:   # one transaction, so processes starting together can't both migrate
             for statement in SCHEMA.split(";"):
                 if statement.strip():
@@ -899,20 +900,22 @@ class Store:
 
     def create_session(self, cwd: str, name: str = "", ticket: str = "", brief: str = "",
                        sid: str | None = None, runner: str | None = None, model: str | None = None,
-                       effort: str | None = None, role: str | None = None, unique: bool = False) -> str:
+                       effort: str | None = None, role: str | None = None, unique: bool = False,
+                       keep: tuple = ()) -> str:
         """A new session, or (with sid) an adopted one keeping its Claude session id. Its
         model and effort, if given, are launched with, chosen now; unset (adopted), Claude Code's own.
         role: COORDINATOR for the coordinator (#413), refused while there is one already, and
         named COORDINATOR_NAME whatever name is given (#420). unique: refused if another session has
         the name already, in any case, checked in the insert's transaction so a retry can't race
-        past it (the coordinator's create_session, #428: it names sessions by name)."""
+        past it (the coordinator's create_session, #428: it names sessions by name). keep: models taken
+        even off the catalogue (a fork's parent's own, models.own)."""
         adopted = sid is not None
         sid = sid or str(uuid.uuid4())
         runner = runner or default_runner()
         if runner not in RUNNERS:
             raise ValueError(f"runner must be one of {', '.join(RUNNERS)}, not {runner!r}")
         if model is not None:
-            models.check_model(model)
+            models.check_model(model, keep)
         if effort is not None:
             models.check_effort(effort)
         if role not in (None, COORDINATOR):
@@ -935,8 +938,9 @@ class Store:
 
     def set_model(self, sid: str, model: str) -> None:
         """The model the session runs on, chosen now: its host applies it live, every launch
-        passes it."""
-        models.check_model(model)
+        passes it. Its own model is taken even once Claude Code's catalogue drops it (models.own)."""
+        s = self.session(sid)
+        models.check_model(model, models.own(s) if s is not None else ())
         with self.tx() as db:
             self._require(db, sid)
             db.execute("UPDATE sessions SET model = ?, model_chosen_at = ? WHERE id = ?", (model, stamp(), sid))
@@ -2638,6 +2642,11 @@ class Store:
         with self.tx() as db:
             db.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
                        "ON CONFLICT (key) DO UPDATE SET value = excluded.value", (key, value))
+
+    def set_model_catalogue(self, entries: list) -> None:
+        """Claude Code's models (get_server_info's), read now: what models.py offers and accepts
+        from here on (#434). ValueError, and the last kept, if it offers none."""
+        self.set_setting(models.CATALOGUE, models.stored(entries))
 
     def clear_setting(self, key: str) -> None:
         with self.tx() as db:

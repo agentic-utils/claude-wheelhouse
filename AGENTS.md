@@ -195,7 +195,7 @@ the designs. Read the matching `.plan/` doc before changing a feature it covers.
   that went quiet, which `Hub.note_quiet` notes as each refresh sees them (`observe`, the
   `away.quiet` setting, compared at a hub's start with the last hub's, `away.seen`). The app measures the gap (`features.away_hours`) and keeps its last
   input in `away.last_input`, both through the daemon's `/away` routes. Never imports Textual.
-- `models.py`: the models and effort levels offered. A new model is a row here.
+- `models.py`: the models and effort levels offered, from Claude Code's live catalogue (stored in settings, read by each SDK host and the daemon); its table is only the fallback.
 - `helper.py`: the helper chat (#198, `.plan/helper-chat.md`): how-to questions answered by
   Haiku through the person's own login, one sandboxed `claude -p` over stream-json per chat,
   started at the first question (read-only tools, no MCP servers, settings, transcript or

@@ -9,7 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from claude_wheelhouse import features, host as host_mod, launch, steps
+from conftest import LIVE_MODELS
+
+from claude_wheelhouse import features, host as host_mod, launch, models, steps
 from claude_wheelhouse import store as store_mod
 from claude_wheelhouse.host import (CANCELLED, compact_ask, HOST_QUESTION, Cycle, Host, format_turn,
                                     keep_notes, question_answers, question_item, tool_summary)
@@ -1535,6 +1537,30 @@ def test_options_launch_with_the_columns(store, tmp_path, model, effort, launche
     for resume in (False, True):
         opts = h.options(resume=resume)
         assert (opts.model, opts.effort) == launched, f"{desc}, resume={resume}"
+
+
+class CatalogueClient(FakeClient):
+    """Claude Code saying its models (get_server_info), or failing to."""
+    said = None
+
+    async def get_server_info(self):
+        if isinstance(self.said, Exception):
+            raise self.said
+        return {"models": self.said}
+
+
+@pytest.mark.parametrize("said, offered, desc", [
+    (LIVE_MODELS, "claude-opus-5-6", "read as it connects: every picker offers it (#434)"),
+    (RuntimeError("closed"), "claude-opus-5-5", "a failed read: the last kept, and the session starts"),
+    ([], "claude-opus-5-5", "nothing offered: the last kept"),
+])
+def test_connect_reads_claude_codes_models(store, tmp_path, monkeypatch, said, offered, desc):
+    monkeypatch.setattr(host_mod, "transcript_exists", lambda sid: True)
+    monkeypatch.setattr(CatalogueClient, "said", said)
+    sid = store.create_session(str(tmp_path), runner="sdk", model="claude-sonnet-5-5", effort="high")
+    run(Host(store, sid, client_factory=CatalogueClient).connect())
+    assert models.offered()[0].id == offered, desc
+    assert store.session(sid)["activity"] == "idle", desc
 
 
 @pytest.mark.parametrize("client, applied, desc", [

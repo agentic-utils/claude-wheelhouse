@@ -888,8 +888,8 @@ def set_send_mode(session: str, mode: str, asked: int) -> str:
 
 def choose(session: str, asked: int, what: str, value: str) -> str:
     """set_model's and set_effort's shared path: checked against models.py, then the hub's choose."""
-    (models.check_model if what == "model" else models.check_effort)(value)
     s = one(session, asked, f"set the {what} of", f"{what} change")
+    models.check_model(value, models.own(s)) if what == "model" else models.check_effort(value)
     if runner(s) == "sdk" and s["shell"]:   # as Model's button, hidden while it is out in a shell tab
         return f"{hub.display_name(s)}: is out in a shell tab: type /{what} there, or set it once it is back"
     if runner(s) == "sdk" and not hub.hosted_now(s):   # as Model's button: a running host's only

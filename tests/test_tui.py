@@ -34,7 +34,7 @@ from claude_wheelhouse.store import PROTOCOL_VERSION
 # the stats pane's tests among these, and the slots' defaults, need the stats module
 stats = pytest.importorskip("claude_wheelhouse_stats.stats", reason="installed without the stats module")
 from claude_wheelhouse.splitter import Splitter
-from conftest import first_item, keeps_colours, to_first_item
+from conftest import LIVE_MODELS, first_item, keeps_colours, to_first_item
 from claude_wheelhouse.store import COMPACT_QUESTION, Store, mode
 from claude_wheelhouse.tui import (BLANK, COMPACT_HINT, DENY_HINT, MATRIX, NOTHING_SELECTED, PERMISSION_HINT, VOICE, WheelhouseApp, Choice,
                                    CompactButtons, CompactSession, Confirm, ForgetChoice, ParkSession,
@@ -7970,6 +7970,45 @@ async def test_new_session_model_and_effort(store, tmp_path, monkeypatch, model,
         await pilot.click("#launch")
         await pilot.pause()
     assert opened == [launched], desc
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("model, launched, efforts, desc", [
+    (None, ("claude-sonnet-5-6", "high"), ["low", "medium", "high", "xhigh", "max"], "what sonnet resolves to (Q50)"),
+    ("claude-opus-5-6", ("claude-opus-5-6", "high"), ["low", "medium", "high", "xhigh", "max"], "a new model, no release"),
+    ("claude-haiku-5-5", ("claude-haiku-5-5", "high"), ["low", "medium", "high"], "its own levels, xhigh clamped"),
+])
+async def test_new_session_offers_claude_codes_models(store, tmp_path, monkeypatch, model, launched, efforts, desc):
+    """#434: the choices are Claude Code's catalogue, as an SDK host last read it."""
+    from textual.widgets import Select
+    store.set_model_catalogue(LIVE_MODELS)
+    opened = []
+    monkeypatch.setattr(launch, "open_session", lambda s, i, may_tab=True: opened.append((s.session(i)["model"], s.session(i)["effort"])))
+    app = WheelhouseApp(store)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pilot.press("alt+n")
+        await pilot.pause()
+        app.screen.query_one("#cwd", Input).value = str(tmp_path)
+        models_, effort = app.screen.query_one("#model", Select), app.screen.query_one("#effort", Select)
+        assert [o[0] for o in models_._options] == ["Opus 5.6", "Fable 5.2", "Sonnet 5.6", "Haiku 5.5"], desc
+        if model:
+            models_.value = model
+            await pilot.pause()
+        assert [o[1] for o in effort._options] == efforts, desc
+        await pilot.click("#launch")
+        await pilot.pause()
+    assert opened == [launched], desc
+
+
+@pytest.mark.parametrize("current, shown, desc", [
+    ("claude-sonnet-5-6", ["Opus 5.6", "Fable 5.2", "Sonnet 5.6 (now)", "Haiku 5.5"], "a current model"),
+    ("claude-sonnet-5-5", ["Opus 5.6", "Fable 5.2", "Sonnet 5.6", "Haiku 5.5", "Sonnet 5.5 (now)"],
+     "an older one stays offered, last (Q49)"),
+])
+def test_the_model_action_keeps_the_sessions_model(store, current, shown, desc):
+    store.set_model_catalogue(LIVE_MODELS)
+    dialog = tui.ChooseModel("demo", current, models.catalogue())
+    assert [f"{label}{' (now)' if i == current else ''}" for i, label in dialog.offered] == shown, desc
 
 
 async def hosted_app(store, tmp_path, monkeypatch, runner_="sdk"):

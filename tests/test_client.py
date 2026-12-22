@@ -15,7 +15,7 @@ from claude_wheelhouse.client import LOST, UNREACHABLE, RemoteClient, Unreachabl
 from claude_wheelhouse.daemon import Daemon
 from claude_wheelhouse.store import SessionGone
 
-from conftest import TOKEN
+from conftest import LIVE_MODELS, TOKEN
 
 
 def until(check, seconds=10.0, desc=""):
@@ -65,6 +65,20 @@ def test_a_command_answers_as_the_hub_did(store, sid, served, no_launch):
         with pytest.raises(SessionGone):
             c.rename("nosuch", "x")
         assert not c.rename(sid, None).ok, "a rename cancelled sends nothing"
+    finally:
+        c.disconnect()
+
+
+def test_model_choices_are_the_daemons_and_kept_a_while(store, served):
+    """#434: GET /models, read again only once MODELS_EVERY old."""
+    d = served(store.path)
+    c = d.client()
+    try:
+        assert c.model_choices()["default"] == "claude-sonnet-5-5", "the built-in table, before any read"
+        store.set_model_catalogue(LIVE_MODELS)
+        assert c.model_choices()["default"] == "claude-sonnet-5-5", "the last read kept"
+        c.models_read = (0.0, c.models_read[1])
+        assert c.model_choices()["default"] == "claude-sonnet-5-6", "read again once old"
     finally:
         c.disconnect()
 

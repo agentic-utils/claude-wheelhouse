@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from claude_wheelhouse import api, features, launch, liveness, store as store_module, tui
+from claude_wheelhouse import api, features, launch, liveness, models, store as store_module, tui
 from claude_wheelhouse.store import Store
 
 SHIPPED_DWELL = tui.DWELL   # before no_dwell_timer puts it out of reach
@@ -62,6 +62,9 @@ def stores_closed(monkeypatch):
         opened.append(self)
         init(self, *args, **kwargs)
     monkeypatch.setattr(Store, "__init__", opening)
+    # no catalogue read from another test's database (models.read_from): the built-in table till one opens
+    monkeypatch.setattr(models, "_source", None)
+    monkeypatch.setattr(models, "_names", {})
     yield
     for store in opened:
         if hasattr(store, "db"):
@@ -380,6 +383,22 @@ def clock(monkeypatch, frame_clock):
 
 
 TOKEN = "the-test-token"
+
+
+def live_entry(value, resolved, name, efforts=("low", "medium", "high", "xhigh", "max")):
+    return {"value": value, "resolvedModel": resolved, "displayName": name, "description": f"{name} · test",
+            **({"supportedEffortLevels": list(efforts)} if efforts else {})}
+
+
+# Claude Code's catalogue as get_server_info gives it (#434), as probed from 2.1.356, cut down
+LIVE_MODELS = [live_entry("default", "claude-opus-5-5", "Default (recommended)"),
+               live_entry("opus", "claude-opus-5-6", "Opus 5.6"),
+               live_entry("claude-opus-5-5", "claude-opus-5-5", "Opus 5.5"),
+               live_entry("fable", "claude-fable-5-2", "Fable 5.2"),
+               live_entry("sonnet", "claude-sonnet-5-6", "Sonnet 5.6"),
+               live_entry("claude-sonnet-5-5", "claude-sonnet-5-5", "Sonnet 5.5"),
+               live_entry("haiku", "claude-haiku-5-5", "Haiku 5.5", ("low", "medium", "high")),
+               live_entry("claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", "Haiku 4.5", None)]
 
 
 class ServedDaemon:

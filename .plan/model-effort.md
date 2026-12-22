@@ -142,6 +142,30 @@ read it, not a live `initialize`: the dialog opens before any process exists.
 | Haiku 5.5 | `claude-haiku-5-5` | xhigh |
 | Fable 5.1 | `claude-fable-5-1` | high |
 
+## Live catalogue (#434)
+
+Doug, 22 Dec 2026: "Wheelhouse isn't giving access to Opus 5.6 - get it updated so that it
+pulls the model list dynamically and doesn't rely on an update every time model versions are
+released." This replaces "a new model is a row in the table"; Q49 to Q54 stand.
+
+- The source is Claude Code's own catalogue, `get_server_info()["models"]`, from the user's
+  `claude` (not the SDK's bundled copy, which lags). Every SDK host stores it as it connects;
+  the daemon reads it at start, on a thread of its own with a throwaway client, when none is
+  stored or the stored one is over 24 hours old. It is kept in the `settings` table
+  (`model_catalogue`, with `fetched_at` in UTC). A failed read is logged and leaves the last
+  one (or the table above) in force.
+- Offered (New session, the Model action, `GET /models`): the models the family aliases
+  resolve to (`opus`, `sonnet`, `haiku`, `fable`, any other alias that isn't `default` or a
+  `claude-` id), each by its pinned `resolvedModel` id and display name, deduped. The Model
+  action also keeps the session's current model when it is no longer offered.
+- Accepted (the store's checks, set_model from the daemon and the coordinator): any id in
+  the catalogue, so an older pinned id still works and a session keeps its model (Q49).
+- Efforts: the entry's `supportedEffortLevels`, else all five. The default by family as Q54
+  (Haiku xhigh, the rest high), clamped to what the model offers. The default model is what
+  `sonnet` resolves to (Q50).
+- The table above is the fallback before any catalogue is read, and still names a model a
+  transcript mentions that the catalogue doesn't list.
+
 ## New session dialog
 
 Two selects on one row under the brief: Model (Sonnet 5.5 first chosen) and Effort (the
@@ -294,6 +318,7 @@ the Idempotency-Key on every POST.
   why), as in the TUI. 400 on a value outside the table.
 - `GET /sessions` rows carry the columns (`model`, `effort`, `applied_model`,
   `applied_effort`) and `running_model` and `running_effort`, the transcript's latest.
-- `GET /models`: the table, so a remote client builds the same selects.
+- `GET /models`: the models offered (each with its efforts), every known id's name, the default
+  and when the catalogue was read, so a remote client builds the same selects.
 
 `.plan/remote.md`'s API sketch gets the same lines.
