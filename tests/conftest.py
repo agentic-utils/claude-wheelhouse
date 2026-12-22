@@ -64,6 +64,7 @@ def stores_closed(monkeypatch):
     monkeypatch.setattr(Store, "__init__", opening)
     # no catalogue read from another test's database (models.read_from): the built-in table till one opens
     monkeypatch.setattr(models, "_source", None)
+    monkeypatch.setattr(models, "_names", {})
     yield
     for store in opened:
         if hasattr(store, "db"):
