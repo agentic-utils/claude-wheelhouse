@@ -9,6 +9,7 @@ requires-python = ">=3.12"
 dependencies = [
     "claude-agent-sdk>=0.2.164",
     "httpx2>=2.13",
+    "markdown-it-py>=4",   # a doc rendered as a web page for the browser (mdserve, #436)
     "mcp>=2.2",
     "rich>=15,<16",   # docblocks renders a doc block by block through Rich's Markdown internals: check it before widening
     "sse-starlette>=3.5",

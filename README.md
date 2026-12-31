@@ -314,6 +314,15 @@ session.
   quotes that block's first line (shown in the box's title); `Esc` in the empty box drops
   the quote. The session replies in the thread; when it revises the doc and posts it
   again, the doc reloads where you were reading.
+- **A doc in the browser.** `Alt+Shift+B`, with a doc shown in Detail or full screen
+  (where the footer offers it as Browser), opens the doc in your default browser, rendered as a web page:
+  tables, code, task lists and mermaid diagrams (drawn by mermaid's script, fetched from
+  jsDelivr). The page reloads itself when the file changes. It comes from a server the
+  app starts on first use, on `127.0.0.1` at a random port, behind a random token, which
+  serves only the docs you've opened this way and the files beside them (its pictures
+  and the docs it links to), none in a dot directory. Raw HTML in a doc shows as text.
+  On WSL it opens through `wslview`, else `explorer.exe`; elsewhere through Python's
+  `webbrowser`.
 - **Editing a doc.** A click on a doc shown, an item's or a decision, in Detail or full
   screen, opens an editor below it (a doc item's in place of its thread and the answer
   box, or as a third tab, Editor, when tabbed), its cursor on the first line of the block clicked

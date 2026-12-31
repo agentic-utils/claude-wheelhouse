@@ -1,4 +1,4 @@
-<!-- fact sheet stamp: version 341, 2026-12-22T23:24:02Z, source a2912ac4184d5cf2 (make facts restamps it: AGENTS.md) -->
+<!-- fact sheet stamp: version 343, 2026-12-31T23:19:18Z, source 7029b8dd6190fbaf (make facts restamps it: AGENTS.md) -->
 # Wheelhouse fact sheet
 
 What the helper chat knows before any question. The guide below is written by hand; the
@@ -146,6 +146,8 @@ This fact sheet describes claude-wheelhouse 0.2.0.dev0.
 
 - **Ctrl+PgDn**: With a doc shown tabbed: the tab after
 
+- **Alt+Shift+B**: With a doc shown: open it in the browser, rendered as a web page that follows the file
+
 - **Alt+T**: The tour, while the title bar's badge shows: resume a tour quit in the middle where it was, or take what's new (Alt+T, or a click on the badge)
 
 - **Ctrl+Q**: Quit the wheelhouse (sessions carry on without it): asked first, on No; Ctrl+Q again quits
@@ -235,6 +237,8 @@ This fact sheet describes claude-wheelhouse 0.2.0.dev0.
 ### A doc opened full screen
 
 - **Esc**: Back to the inbox; with the doc's editor open, close it first
+
+- **Alt+Shift+B**: Open the doc in the browser, rendered as a web page that follows the file
 
 ### A doc's editor
 
@@ -441,4 +445,5 @@ The app's command line args (make args). Give them to make run in ARGS, for exam
 - A session whose wheelhouse MCP server started on older code than the wheelhouse's (a pull and a restart since) shows ⟳, needs relaunch, and Relaunch all (Alt+Shift+L) now stops and starts it again too: so a pull, a restart and Relaunch all land every session on the new code.
 - MAX_CORES caps the CPUs the app, the daemon and every session they launch may use, with all they start, so other work on the machine keeps the rest (Linux).
 - A PR shows the branch it merges into and its own, as target <= source, when you hover over it (in the PRs pane or the inbox) and in Detail.
+- Alt+Shift+B (Browser, in a full-screen doc's footer) opens the doc in your browser, rendered as a web page with its tables, code and mermaid diagrams, which reloads itself as the file changes.
 - The models on offer come from your own Claude Code, so a new model (Opus 5.6, say) appears without a wheelhouse update. A session already on an older model keeps it.

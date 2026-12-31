@@ -473,6 +473,9 @@ FEATURES: tuple[Feature, ...] = (
             note="Ask the coordinator to relaunch, compact, interrupt, rename or fork a session, change its send "
                  "mode, model or effort, or reconnect one of its MCP servers, and it does what that button does, "
                  "refusing what the button would. It never decides any of these for you."),
+    Feature("doc-in-browser", UNRELEASED, ADVANCED,
+            note="Alt+Shift+B (Browser, in a full-screen doc's footer) opens the doc in your browser, rendered "
+                 "as a web page with its tables, code and mermaid diagrams, which reloads itself as the file changes."),
     Feature("live-model-list", UNRELEASED, ADVANCED,
             note="The models on offer come from your own Claude Code, so a new model (Opus 5.6, say) appears "
                  "without a wheelhouse update. A session already on an older model keeps it."),
