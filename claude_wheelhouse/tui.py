@@ -188,6 +188,7 @@ CALLS_WAIT = 10   # seconds the app's close waits, in all, for the calls under w
 RENDERING = ("note", "_rendering…_")
 CONVERSATION_RETRY = 2   # seconds before a conversation fetch that brought nothing (unreachable, busy) is tried again
 READING = "_reading…_"   # a conversation while it's fetched off the loop (WheelhouseApp.conversation)
+BROWSER_READ_WAIT = 10.0   # seconds the doc server waits for a doc read for the browser (#436)
 READING_DIALOG = "reading…"   # a dialog's place while what it shows is read (Reading, #391)
 
 
@@ -3056,9 +3057,8 @@ class DocView(Beneath, Screen):
     tabbed, its thread and answer box, Ctrl+L), with its send bar; or a module's file (`file`,
     (path, title), as show_doc gives it: api.Context.open_doc), with no thread or box. The
     app's refresh tick repaints it, so a change to the file shows while it's open, where it
-    was scrolled to. Its footer offers Browser (Alt+Shift+B, #436)."""
-    BINDINGS = [Binding("escape", "leave", "Back", key_display="Esc"),
-                Binding("alt+shift+b", "app.open_in_browser", "Browser", key_display="Alt+Shift+B")]
+    was scrolled to."""
+    BINDINGS = [Binding("escape", "leave", "Back", key_display="Esc")]
 
     def __init__(self, sid: str | None = None, ref: str | None = None, file: tuple[str, str] | None = None):
         super().__init__()
@@ -5429,7 +5429,6 @@ DESCRIBE = {
     "new_chat": "New chat: the helper forgets this one",
     "doc_layout": "With a doc shown: its thread under it (split), or Doc and Thread as tabs (tabbed); kept",
     "open_in_browser": "With a doc shown: open it in the browser, rendered as a web page that follows the file",
-    "app.open_in_browser": "Open the doc in the browser, rendered as a web page that follows the file",
     "doc_tab(-1)": "With a doc shown tabbed: the tab before",
     "doc_tab(1)": "With a doc shown tabbed: the tab after",
     "tour": ("The tour, while the title bar's badge shows: resume a tour quit in the middle where it was, or take what's new "
@@ -5896,9 +5895,7 @@ class WheelhouseApp(App):
         # act only while a tabbed doc shows (check_action), else go on as before
         Binding("ctrl+pageup", "doc_tab(-1)", "Doc's tab before", show=False, priority=True),
         Binding("ctrl+pagedown", "doc_tab(1)", "Doc's tab after", show=False, priority=True),
-        Binding("alt+shift+b", "open_in_browser", "Browser", show=False, key_display="Alt+Shift+B"),   # while a doc shows (#436)
-        # (in the footer only full screen, DocView's: a footer that changed as the selection moved
-        # onto a doc lost a scroll made straight after, test_docs_section's #177)
+        Binding("alt+shift+b", "open_in_browser", "Browser", key_display="Alt+Shift+B"),   # while a doc shows (#436)
         Binding("alt+t", "tour", "Tour", key_display="Alt+T"),   # shown while the badge is (check_action)
         Binding("ctrl+q", "quit", "Quit", key_display="Ctrl+Q"),
         *BUTTON_KEYS,
@@ -8430,13 +8427,31 @@ class WheelhouseApp(App):
         key = self.doc_in_front()
         if key is None:
             return
-        if getattr(self, "doc_server", None) is None:   # read on the server's thread, answered on the app's
-            self.doc_server = mdserve.DocServer(lambda k: self.call_from_thread(self.browser_doc, k))
+        if getattr(self, "doc_server", None) is None:
+            self.doc_server = mdserve.DocServer(self.browser_read)
         url = self.doc_server.url(key)
         try:
-            mdserve.open_url(url)
+            opened = mdserve.open_url(url)
         except OSError as e:
-            self.notify(f"Couldn't open the browser ({e}): {url}", severity="warning")
+            opened, why = False, f" ({e})"
+        else:
+            why = ""
+        if not opened:
+            self.notify(f"Couldn't open the browser{why}: {url}", severity="warning")
+
+    def browser_read(self, key: tuple) -> dict | None:
+        """browser_doc for the doc server, asked on its thread: read as the UI's reads are
+        (read_off, #391), on the command lane through the daemon, never blocking the UI thread
+        on it, and waited for here up to BROWSER_READ_WAIT seconds (then TimeoutError: a 503)."""
+        got, done = {}, threading.Event()
+
+        def landed(value) -> None:
+            got["doc"] = value
+            done.set()
+        self.call_from_thread(self.read_off, lambda: self.browser_doc(key), landed, lambda e: done.set())
+        if not done.wait(BROWSER_READ_WAIT):
+            raise TimeoutError(key)
+        return got.get("doc")
 
     def repaint_doc(self) -> None:
         """The doc in front painted again: Detail's, and a full-screen one's."""

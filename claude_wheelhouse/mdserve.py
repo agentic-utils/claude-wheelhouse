@@ -1,25 +1,33 @@
 """A doc opened in the browser (#436): a local HTTP server that renders a doc's markdown as
 a full HTML page, and the opener that shows it in the default browser.
 
-The server binds 127.0.0.1 on a random port, started on first use (DocServer.url). Every
-URL starts with a random per-process token. It serves only the docs the wheelhouse has
-published (DocServer.url gives each a short id), never a path from the request: a doc's page
-(/<token>/<id>/), its stamp (?stamp, polled by the page, which reloads when it changes), and
-files under the doc's own directory (its images and relative links), none in a dot directory.
-No directory listings. The doc's text comes from `read` (the app's, through the client, so a
-module's doc stays under its doc root); its directory's files are read from this machine.
+The server binds 127.0.0.1 on a random port, started on first use (DocServer.url), and answers
+only to a Host of 127.0.0.1 or localhost at that port. Every URL starts with a random
+per-process token. It serves only the docs the wheelhouse has published (DocServer.url gives
+each a short id), never a path from the request: a doc's page (/<token>/<id>/), its stamp
+(?stamp, polled by the page, which reloads when it changes), and, under the doc's own
+directory, the pictures (IMAGES) and docs (DOCS, rendered) it links to, resolved through
+symlinks and none in a dot directory. No directory listings, and nothing else.
+
+The doc's text comes from `read` (the app's, through the client, so a module's doc stays under
+its doc root), called on the server's thread. A stamp poll stats the doc's file here and reads
+it only when it can't. The files beside it are read from this machine: with --connect they're
+the other machine's paths, so mostly not found.
 
 Never imports Textual.
 """
 
 import html
 import http.server
+import json
+import logging
 import mimetypes
 import os
 import re
 import secrets
 import shutil
 import subprocess
+import sys
 import threading
 import urllib.parse
 import webbrowser
@@ -27,7 +35,11 @@ from collections.abc import Callable
 
 from markdown_it import MarkdownIt
 
-MERMAID = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs"
+log = logging.getLogger(__name__)
+
+# pinned, and checked by its hash (SRI): the page's CSP lets this one script in, and no other
+MERMAID = "https://cdn.jsdelivr.net/npm/mermaid@13.0.0/dist/mermaid.min.js"
+MERMAID_SRI = "sha384-TxQHtmX41zT7+Usuq2Lc2q3Scx8O5jnvSSzQp9Gc4i6ikEsihcZ8gi3eLehP3b5F"
 POLL_MS = 1000   # how often the page asks whether its doc has changed
 
 # GitHub-like, light and dark by the browser's preference
@@ -60,27 +72,42 @@ pre.mermaid { background: none; text-align: center; }
 
 # raw HTML in a doc is shown as text (html off), and the CSP lets no script run but the page's own
 MD = MarkdownIt("commonmark", {"html": False, "linkify": False}).enable(["table", "strikethrough"])
-TASK = re.compile(r"<li>(<p>)?\[([ xX])\] ")
+TASK = re.compile(r"<li>(\n?<p>)?\[([ xX])\] ")   # tight and loose lists
+IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"}
+DOCS = {".md", ".markdown"}
+
+
+def fence(renderer, tokens, idx, options, env) -> str:
+    """A fenced block as markdown-it renders it, but a mermaid fence as <pre class="mermaid">
+    holding its source alone, escaped, as mermaid's script reads it."""
+    token = tokens[idx]
+    if token.info.strip().lower() == "mermaid":
+        return f'<pre class="mermaid">{html.escape(token.content, quote=False)}</pre>\n'
+    return renderer.fence(tokens, idx, options, env)
+
+
+MD.add_render_rule("fence", fence)
 
 
 def to_html(md: str) -> str:
-    """A doc's markdown as HTML: GitHub's tables, strikethrough and task lists, and a mermaid
-    fence as a <pre class="mermaid"> for the mermaid script to draw."""
-    out = MD.render(md)
-    out = TASK.sub(lambda m: f'<li class="task">{m[1] or ""}<input type="checkbox" disabled'
-                             f'{" checked" if m[2] != " " else ""}> ', out)
-    return out.replace('<pre><code class="language-mermaid">', '<pre class="mermaid"><code>')
+    """A doc's markdown as HTML: GitHub's tables, strikethrough and task lists, and mermaid
+    fences for the mermaid script to draw."""
+    return TASK.sub(lambda m: f'<li class="task">{m[1] or ""}<input type="checkbox" disabled'
+                              f'{" checked" if m[2] != " " else ""}> ', MD.render(md))
 
 
 def page(title: str, path: str, md: str, stamp: str | None, nonce: str, warn: str = "") -> str:
     """A doc's whole page: its title, its path, a warning if any, the doc, and the script
-    that reloads it when its stamp changes (none without one), and draws its mermaid diagrams, if it has any."""
+    that reloads it when its stamp changes (none without one), and draws its mermaid
+    diagrams, if it has any."""
     body = to_html(md)
-    mermaid = (f'<script type="module" nonce="{nonce}">import mermaid from "{MERMAID}";'
-               'mermaid.initialize({startOnLoad: false, theme: matchMedia("(prefers-color-scheme: dark)")'
-               '.matches ? "dark" : "default"}); mermaid.run({querySelector: "pre.mermaid"});</script>'
-               if 'class="mermaid"' in body else "")
-    poll = (f'<script nonce="{nonce}">const stamp = {stamp!r}; setInterval(async () => {{ try {{'
+    mermaid = (f'<script src="{MERMAID}" integrity="{MERMAID_SRI}" crossorigin="anonymous"></script>'
+               f'<script nonce="{nonce}">mermaid.initialize({{startOnLoad: false, theme: '
+               'matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "default"}); '
+               'mermaid.run({querySelector: "pre.mermaid"});</script>'
+               if '<pre class="mermaid">' in body else "")
+    js_stamp = json.dumps(stamp).replace("</", "<\\/")
+    poll = (f'<script nonce="{nonce}">const stamp = {js_stamp}; setInterval(async () => {{ try {{'
             f' const r = await fetch("?stamp"); if (r.ok && (await r.text()) !== stamp) location.reload();'
             f' }} catch (e) {{}} }}, {POLL_MS});</script>' if stamp is not None else "")
     warning = f'<p class="warn">{html.escape(warn)}</p>' if warn else ""
@@ -90,21 +117,38 @@ def page(title: str, path: str, md: str, stamp: str | None, nonce: str, warn: st
 
 
 def csp(nonce: str) -> str:
-    return (f"default-src 'none'; img-src 'self' data: https:; style-src 'unsafe-inline'; "
-            f"script-src 'nonce-{nonce}' https://cdn.jsdelivr.net; connect-src 'self'")
+    return (f"default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; "
+            f"script-src 'nonce-{nonce}' {MERMAID}; connect-src 'self'")
 
 
 def under(root: str, rel: str) -> str | None:
-    """rel's file, if it's a regular file under root and in no dot directory (a dotfile, .git,
-    .ssh): its real path; None otherwise."""
-    parts = [p for p in rel.split("/") if p]
-    if not parts or any(p.startswith(".") for p in parts):
-        return None
+    """rel's file under root, resolved through symlinks: its real path, if it's a regular file
+    still under root, in no dot directory and no dotfile, and a picture or a doc; else None."""
     root = os.path.realpath(root)
-    real = os.path.realpath(os.path.join(root, *parts))
-    if os.path.commonpath([root, real]) != root or not os.path.isfile(real):
+    real = os.path.realpath(os.path.join(root, *[p for p in rel.split("/") if p]))
+    inside = os.path.relpath(real, root)
+    if inside == "." or inside.startswith("..") or any(p.startswith(".") for p in inside.split(os.sep)):
+        return None
+    if os.path.splitext(real)[1].lower() not in IMAGES | DOCS or not os.path.isfile(real):
         return None
     return real
+
+
+def local_stamp(path: str | None) -> str | None:
+    """A file's stamp as the hub and docroots give it (mtime_ns:size), stat'd here; None if
+    it can't be (gone, or on the other machine with --connect)."""
+    try:
+        st = os.stat(path) if path else None
+    except OSError:
+        return None
+    return f"{st.st_mtime_ns}:{st.st_size}" if st else None
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        log.debug("doc server: a request failed", exc_info=True)   # a tab closed mid-write: not the terminal's
 
 
 class DocServer:
@@ -117,7 +161,9 @@ class DocServer:
         self.token = secrets.token_urlsafe(16)
         self.ids: dict[tuple, str] = {}
         self.keys: dict[str, tuple] = {}
-        self.server: http.server.ThreadingHTTPServer | None = None
+        self.paths: dict[str, str] = {}   # each doc's file, as its page last read it: what a poll stats
+        self.port = 0
+        self.server: Server | None = None
         self.lock = threading.Lock()
 
     def url(self, key: tuple) -> str:
@@ -127,10 +173,10 @@ class DocServer:
                 self.ids[key] = id_ = secrets.token_urlsafe(6)
                 self.keys[id_] = key
             if self.server is None:
-                self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self.handler())
-                self.server.daemon_threads = True
+                self.server = Server(("127.0.0.1", 0), self.handler())
+                self.port = self.server.server_port
                 threading.Thread(target=self.server.serve_forever, name="doc-server", daemon=True).start()
-            return f"http://127.0.0.1:{self.server.server_port}/{self.token}/{self.ids[key]}/"
+            return f"http://127.0.0.1:{self.port}/{self.token}/{self.ids[key]}/"
 
     def close(self) -> None:
         with self.lock:
@@ -139,17 +185,25 @@ class DocServer:
                 self.server.server_close()
                 self.server = None
 
-    def respond(self, target: str) -> tuple[int, str, bytes, str]:
+    def respond(self, target: str, host: str | None) -> tuple[int, str, bytes, str]:
         """A request's (status, content type, body, nonce): a published doc's page or stamp,
-        or a file under its directory; 404 for anything else."""
+        or a picture or doc under its directory; 404 for anything else, and for a Host that
+        isn't this server's (a DNS rebinding)."""
+        missing = (404, "text/plain", b"Not found", "")
+        if host not in (f"127.0.0.1:{self.port}", f"localhost:{self.port}"):
+            return missing
         parsed = urllib.parse.urlsplit(target)
         parts = urllib.parse.unquote(parsed.path).split("/", 3)   # "", token, id, rest
-        missing = (404, "text/plain", b"Not found", "")
-        if len(parts) < 4 or not secrets.compare_digest(parts[1], self.token) or parts[2] not in self.keys:
+        if len(parts) < 4 or not secrets.compare_digest(parts[1].encode(), self.token.encode()) \
+                or parts[2] not in self.keys:
             return missing
-        doc = self.read(self.keys[parts[2]])
+        id_ = parts[2]
+        if parts[3] == "" and parsed.query == "stamp" and (stamp := local_stamp(self.paths.get(id_))):
+            return 200, "text/plain", stamp.encode(), ""
+        doc = self.read(self.keys[id_])
         if doc is None:
             return missing
+        self.paths[id_] = doc["path"]
         if parts[3] == "":
             if parsed.query == "stamp":
                 return 200, "text/plain", str(doc["stamp"]).encode(), ""
@@ -159,7 +213,7 @@ class DocServer:
         found = under(os.path.dirname(doc["path"]), parts[3])
         if found is None:
             return missing
-        if found.endswith(".md"):   # a doc it links to, rendered too, but not followed (no stamp)
+        if os.path.splitext(found)[1].lower() in DOCS:   # a doc it links to, rendered too, but not followed
             with open(found, encoding="utf-8", errors="replace") as f:
                 nonce = secrets.token_urlsafe(12)
                 text = page(os.path.basename(found), found, f.read(), None, nonce)
@@ -173,14 +227,16 @@ class DocServer:
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 try:
-                    status, kind, body, nonce = server.respond(self.path)
-                except Exception:   # the app gone, or the file unreadable: not this thread's death
+                    status, kind, body, nonce = server.respond(self.path, self.headers.get("Host"))
+                except Exception:   # the app gone, its read timed out, the file unreadable
+                    log.debug("doc server: %s unavailable", self.path, exc_info=True)
                     status, kind, body, nonce = 503, "text/plain", b"Unavailable", ""
                 self.send_response(status)
                 self.send_header("Content-Type", kind)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
                 if nonce:
                     self.send_header("Content-Security-Policy", csp(nonce))
                 self.end_headers()
@@ -192,13 +248,16 @@ class DocServer:
         return Handler
 
 
-def open_url(url: str) -> None:
-    """The URL in the default browser: on WSL by wslview, else explorer.exe (Windows' own
-    browser, which reaches the server through WSL's localhost forwarding), else Python's
-    webbrowser. Never PowerShell."""
-    for program in ("wslview", "explorer.exe"):
+def open_url(url: str) -> bool:
+    """The URL in the default browser, by platform: macOS's `open`, Windows' os.startfile, and
+    elsewhere (Linux, WSL among it) `open`, else `xdg-open`, else Python's webbrowser. False
+    if nothing opened it; an OSError if the program couldn't start."""
+    if sys.platform == "win32":
+        os.startfile(url)
+        return True
+    for program in ("open",) if sys.platform == "darwin" else ("open", "xdg-open"):
         if found := shutil.which(program):
             subprocess.Popen([found, url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
-            return
-    webbrowser.open(url)
+            return True
+    return webbrowser.open(url)
