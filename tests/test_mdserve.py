@@ -3,6 +3,7 @@ opener's choice, and Alt+Shift+B in the app."""
 
 import asyncio
 import os
+import threading
 import urllib.request
 
 import pytest
@@ -108,11 +109,45 @@ def test_a_page_carries_its_csp_nonce(served):
     assert kind.startswith("text/html") and f'nonce="{nonce}"'.encode() in body and nonce
 
 
-def test_a_stamp_poll_stats_the_file_without_reading(served, tmp_path):
-    served.respond(f"/{served.token}/abc/", "127.0.0.1:1")   # the page read: its file known
-    served.read = lambda key: pytest.fail("a poll read the doc")
+@pytest.mark.parametrize("agrees, desc", [
+    (True, "the file here is the one read: a poll stats it, reading nothing"),
+    (False, "the read's stamp isn't the file here's (--connect, the daemon's machine's file): a poll reads"),
+])
+def test_a_stamp_poll_stats_only_a_file_that_agreed(served, tmp_path, agrees, desc):
     st = os.stat(tmp_path / "docs" / "plan.md")
-    assert served.respond(f"/{served.token}/abc/?stamp", "127.0.0.1:1")[2] == f"{st.st_mtime_ns}:{st.st_size}".encode()
+    here = f"{st.st_mtime_ns}:{st.st_size}"
+    doc = {"title": "M1", "path": str(tmp_path / "docs" / "plan.md"), "text": "# Plan\n",
+           "stamp": here if agrees else "1:9"}
+    reads = []
+    served.read = lambda key: reads.append(key) or doc
+    served.respond(f"/{served.token}/abc/", "127.0.0.1:1")   # the page read
+    got = served.respond(f"/{served.token}/abc/?stamp", "127.0.0.1:1")[2]
+    assert (got, len(reads)) == ((here.encode(), 1) if agrees else (b"1:9", 2)), desc
+
+
+def test_one_read_at_a_time_per_doc(served):
+    """A poll while the doc is being read (a daemon that hangs) queues no second read: it gets
+    the last read, or a 503 (Busy) with none yet."""
+    started, release, reads = threading.Event(), threading.Event(), []
+    doc = {"title": "M1", "path": "/nowhere/plan.md", "text": "# Plan\n", "stamp": "5:7"}
+
+    def read(key):
+        reads.append(key)
+        started.set()
+        release.wait(5)
+        return doc
+    served.read = read
+    poll = f"/{served.token}/abc/?stamp"
+    first = threading.Thread(target=served.respond, args=(poll, "127.0.0.1:1"))
+    first.start()
+    assert started.wait(5)
+    with pytest.raises(mdserve.Busy):
+        served.respond(poll, "127.0.0.1:1")
+    served.last[("item", "s", "M1")] = doc   # a read before: that, at once
+    assert served.respond(poll, "127.0.0.1:1")[:3] == (200, "text/plain", b"5:7")
+    release.set()
+    first.join(5)
+    assert len(reads) == 1, "one read, however many polls"
 
 
 @pytest.mark.parametrize("platform, on_path, wanted, desc", [
@@ -164,8 +199,12 @@ async def test_the_footer_offers_browser_while_a_doc_shows(store, sid, doc):
     app = WheelhouseApp(store)
     async with app.run_test(size=(160, 40)) as pilot:
         await select(app, pilot, doc[0])
-        await pilot.pause(0.2)
-        assert any(k and k[2] == "Browser" for k in app.screen.query_one(SteadyFooter).keys_shown())
+        footer = app.screen.query_one(SteadyFooter)
+        for _ in range(100):   # built, not just what a build would show
+            if footer.shown and any(k and k[2] == "Browser" for k in footer.shown):
+                break
+            await pilot.pause(0.02)
+        assert any(k and k[2] == "Browser" for k in footer.shown or ()), "the footer built with Browser"
 
 
 @pytest.mark.anyio

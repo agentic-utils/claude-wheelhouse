@@ -8220,6 +8220,9 @@ class WheelhouseApp(App):
 
     def paint_detail(self) -> None:
         agent, doc, shown = False, self.selected_doc(), self.shown_doc
+        if (doc is not None or shown is not None) != getattr(self, "browser_offered", False):
+            self.browser_offered = not getattr(self, "browser_offered", False)
+            self.refresh_bindings()   # Browser in the footer while a doc shows (check_action, #436)
         self.detail.doc_key = ("file", shown[0]) if shown else None if self.viewing or not doc else self.selected
         self.detail.doc_path, gone = None, ""
         if (editor := getattr(self, "detail_editor", None)) is not None:
@@ -8442,15 +8445,21 @@ class WheelhouseApp(App):
     def browser_read(self, key: tuple) -> dict | None:
         """browser_doc for the doc server, asked on its thread: read as the UI's reads are
         (read_off, #391), on the command lane through the daemon, never blocking the UI thread
-        on it, and waited for here up to BROWSER_READ_WAIT seconds (then TimeoutError: a 503)."""
+        on it, and waited for here up to BROWSER_READ_WAIT seconds (then TimeoutError). A timeout or the read's
+        error is raised, which the server answers with a 503."""
         got, done = {}, threading.Event()
 
         def landed(value) -> None:
             got["doc"] = value
             done.set()
-        self.call_from_thread(self.read_off, lambda: self.browser_doc(key), landed, lambda e: done.set())
+        def failed(error: Exception) -> None:   # the daemon's error: a 503, not a 404
+            got["error"] = error
+            done.set()
+        self.call_from_thread(self.read_off, lambda: self.browser_doc(key), landed, failed)
         if not done.wait(BROWSER_READ_WAIT):
             raise TimeoutError(key)
+        if "error" in got:
+            raise got["error"]
         return got.get("doc")
 
     def repaint_doc(self) -> None:

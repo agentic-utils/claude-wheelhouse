@@ -31,15 +31,27 @@ def notices(app) -> list[str]:
     return [n.message for n in app._notifications]
 
 
-async def detail_landed(app, pilot) -> None:
-    """Detail's show landed (show_detail may render on a worker) and laid out: long enough to
-    scroll, then settled, so a scroll made next isn't undone by it."""
-    scroll = app.detail_scroll
-    for _ in range(100):
-        if not app.detail_waiting and app.detail_timer is None and scroll.max_scroll_y > 0:
-            break
+async def until(pilot, done, what: str) -> None:
+    """Waits, a frame at a time, for done() to hold."""
+    for _ in range(250):
+        if done():
+            return
         await pilot.pause(0.02)
-    await pilot.pause(0.2)
+    raise AssertionError(f"never {what}")
+
+
+def footer_built(app) -> bool:
+    """The footer built for the keys there are now (it rebuilds as they change with the focus)."""
+    footer = app.screen.query_one(tui.SteadyFooter)
+    return footer.shown == footer.keys_shown()
+
+
+async def detail_landed(app, pilot) -> None:
+    """Detail's show landed (show_detail may render on a worker) and laid out, long enough to
+    scroll, with the footer built for it, so a scroll made next isn't undone by either."""
+    scroll = app.detail_scroll
+    await until(pilot, lambda: not app.detail_waiting and app.detail_timer is None and scroll.max_scroll_y > 0
+                and footer_built(app), "landed")
 
 
 async def click_line(app, pilot, view, text: str) -> None:
@@ -233,7 +245,7 @@ async def test_another_item_after_a_doc_read_to_the_end_shows_from_the_top(store
         assert (scroll.scroll_y, scroll.scroll_target_y, bar.position) == (0, 0, 0), f"{desc}: shown, thumb and target at the top"
         app.items_table.focus()
         app.set_focus(None)
-        await pilot.pause()   # the footer's keys change with the focus: rebuilt before the scroll
+        await until(pilot, lambda: footer_built(app), "rebuilt")   # its keys change with the focus
         scroll.scroll_down(animate=False)
         await pilot.pause()
         assert scroll.scroll_y == 1, f"{desc}: the next scroll goes on from the top"
@@ -242,10 +254,7 @@ async def test_another_item_after_a_doc_read_to_the_end_shows_from_the_top(store
             await pilot.press("enter")
             await pilot.pause(0.2)
             full = app.screen.query_one("#docview-scroll")
-            for _ in range(100):   # laid out once its render lands
-                if full.max_scroll_y > 0:
-                    break
-                await pilot.pause(0.02)
+            await until(pilot, lambda: full.max_scroll_y > 0 and footer_built(app), "laid out")
             assert isinstance(app.screen, tui.DocView) and full.max_scroll_y > 0, f"{desc}: full screen"
             assert (full.scroll_y, full.vertical_scrollbar.position) == (0, 0), f"{desc}: full screen from the top"
 

@@ -10,9 +10,11 @@ directory, the pictures (IMAGES) and docs (DOCS, rendered) it links to, resolved
 symlinks and none in a dot directory. No directory listings, and nothing else.
 
 The doc's text comes from `read` (the app's, through the client, so a module's doc stays under
-its doc root), called on the server's thread. A stamp poll stats the doc's file here and reads
-it only when it can't. The files beside it are read from this machine: with --connect they're
-the other machine's paths, so mostly not found.
+its doc root), called on the server's thread, one read at a time per doc. A stamp poll stats
+the doc's file here when that agreed with its last read, and reads it otherwise (--connect:
+the daemon's machine's file). The files beside it are read from this machine: with --connect
+they're the other machine's paths, so mostly not found. A doc at the top of the home
+directory shares every picture and doc under it with whoever holds the token.
 
 Never imports Textual.
 """
@@ -144,6 +146,10 @@ def local_stamp(path: str | None) -> str | None:
     return f"{st.st_mtime_ns}:{st.st_size}" if st else None
 
 
+class Busy(Exception):
+    """A doc already being read, with nothing read of it yet (DocServer.read_once)."""
+
+
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
@@ -161,7 +167,9 @@ class DocServer:
         self.token = secrets.token_urlsafe(16)
         self.ids: dict[tuple, str] = {}
         self.keys: dict[str, tuple] = {}
-        self.paths: dict[str, str] = {}   # each doc's file, as its page last read it: what a poll stats
+        self.paths: dict[str, str] = {}   # each doc's file, if stat'ing it here agreed with its read: what a poll stats
+        self.reading: set[tuple] = set()   # the docs being read now: one read at a time each (read_once)
+        self.last: dict[tuple, dict | None] = {}   # each doc as last read
         self.port = 0
         self.server: Server | None = None
         self.lock = threading.Lock()
@@ -200,10 +208,13 @@ class DocServer:
         id_ = parts[2]
         if parts[3] == "" and parsed.query == "stamp" and (stamp := local_stamp(self.paths.get(id_))):
             return 200, "text/plain", stamp.encode(), ""
-        doc = self.read(self.keys[id_])
+        doc = self.read_once(self.keys[id_])
         if doc is None:
             return missing
-        self.paths[id_] = doc["path"]
+        if local_stamp(doc["path"]) == str(doc["stamp"]):   # this machine's file is the one read
+            self.paths[id_] = doc["path"]
+        else:   # another machine's (--connect), or changed since: polls read it
+            self.paths.pop(id_, None)
         if parts[3] == "":
             if parsed.query == "stamp":
                 return 200, "text/plain", str(doc["stamp"]).encode(), ""
@@ -220,6 +231,23 @@ class DocServer:
             return 200, "text/html; charset=utf-8", text.encode(), nonce
         with open(found, "rb") as f:
             return 200, mimetypes.guess_type(found)[0] or "application/octet-stream", f.read(), ""
+
+    def read_once(self, key: tuple) -> dict | None:
+        """read(key), one at a time per doc: a request while it's being read gets the last read,
+        or Busy (a 503) if there's none yet, so a hung daemon holds one read per doc, not a
+        queue of them."""
+        with self.lock:
+            if key in self.reading:
+                if key in self.last:
+                    return self.last[key]
+                raise Busy(key)
+            self.reading.add(key)
+        try:
+            doc = self.last[key] = self.read(key)
+            return doc
+        finally:
+            with self.lock:
+                self.reading.discard(key)
 
     def handler(self):
         server = self
