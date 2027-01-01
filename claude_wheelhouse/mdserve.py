@@ -150,6 +150,38 @@ class Busy(Exception):
     """A doc already being read, with nothing read of it yet (DocServer.read_once)."""
 
 
+class Jobs:
+    """Reads that land later (the app's read_off), at most one under way per key: a call while
+    one is under way waits for that one, never starting another, so a hung daemon holds one
+    job per doc however many polls time out. `start(key, landed, failed)` starts one."""
+
+    def __init__(self, start: Callable[[tuple, Callable, Callable], None], wait: float):
+        self.start, self.wait = start, wait
+        self.under_way: dict[tuple, dict] = {}
+        self.lock = threading.Lock()
+
+    def read(self, key: tuple):
+        """The key's read, as its job lands; TimeoutError after `wait`, the job left under
+        way; the job's error raised if it failed."""
+        with self.lock:
+            job, fresh = self.under_way.get(key), False
+            if job is None:
+                job, fresh = self.under_way.setdefault(key, {"done": threading.Event()}), True
+
+        def end(**outcome) -> None:
+            job.update(outcome)
+            with self.lock:
+                self.under_way.pop(key, None)
+            job["done"].set()
+        if fresh:
+            self.start(key, lambda value: end(value=value), lambda error: end(error=error))
+        if not job["done"].wait(self.wait):
+            raise TimeoutError(key)
+        if "error" in job:
+            raise job["error"]
+        return job.get("value")
+
+
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
 

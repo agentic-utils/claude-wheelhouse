@@ -8445,22 +8445,12 @@ class WheelhouseApp(App):
     def browser_read(self, key: tuple) -> dict | None:
         """browser_doc for the doc server, asked on its thread: read as the UI's reads are
         (read_off, #391), on the command lane through the daemon, never blocking the UI thread
-        on it, and waited for here up to BROWSER_READ_WAIT seconds (then TimeoutError). A timeout or the read's
-        error is raised, which the server answers with a 503."""
-        got, done = {}, threading.Event()
-
-        def landed(value) -> None:
-            got["doc"] = value
-            done.set()
-        def failed(error: Exception) -> None:   # the daemon's error: a 503, not a 404
-            got["error"] = error
-            done.set()
-        self.call_from_thread(self.read_off, lambda: self.browser_doc(key), landed, failed)
-        if not done.wait(BROWSER_READ_WAIT):
-            raise TimeoutError(key)
-        if "error" in got:
-            raise got["error"]
-        return got.get("doc")
+        on it, one job at a time per doc (mdserve.Jobs), waited for here up to
+        BROWSER_READ_WAIT seconds. A timeout or the read's error is raised: the server's 503."""
+        if getattr(self, "browser_jobs", None) is None:
+            self.browser_jobs = mdserve.Jobs(lambda k, landed, failed: self.call_from_thread(
+                self.read_off, lambda: self.browser_doc(k), landed, failed), BROWSER_READ_WAIT)
+        return self.browser_jobs.read(key)
 
     def repaint_doc(self) -> None:
         """The doc in front painted again: Detail's, and a full-screen one's."""

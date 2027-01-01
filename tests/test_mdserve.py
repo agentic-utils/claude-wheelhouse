@@ -10,7 +10,7 @@ import pytest
 
 from claude_wheelhouse import mdserve
 from claude_wheelhouse.tui import WheelhouseApp
-from test_docs_section import DOC, doc, select   # noqa: F401 (doc: the fixture)
+from test_docs_section import DOC, doc, select, until   # noqa: F401 (doc: the fixture)
 
 
 @pytest.mark.parametrize("md, wanted, desc", [
@@ -150,6 +150,34 @@ def test_one_read_at_a_time_per_doc(served):
     assert len(reads) == 1, "one read, however many polls"
 
 
+def test_a_read_that_times_out_starts_no_second_job():
+    """A hung daemon: the first read's job never lands, so each poll times out, but only that
+    one job is ever started; once it lands, the next read starts a fresh one."""
+    started = []
+    jobs = mdserve.Jobs(lambda key, landed, failed: started.append((landed, failed)), 0.05)
+    for _ in range(3):
+        with pytest.raises(TimeoutError):
+            jobs.read(("item", "s", "M1"))
+    assert len(started) == 1, "one job under way, however many timeouts"
+    started[0][0]({"stamp": "5:7"})   # it lands
+    with pytest.raises(TimeoutError):   # the next read starts its own, which never lands
+        jobs.read(("item", "s", "M1"))
+    assert len(started) == 2, "a fresh job once the first landed"
+
+
+@pytest.mark.parametrize("outcome, wanted, desc", [
+    (lambda landed, failed: landed({"stamp": "5:7"}), {"stamp": "5:7"}, "landed: its value"),
+    (lambda landed, failed: failed(OSError("daemon")), OSError, "failed: its error raised (a 503)"),
+])
+def test_a_read_lands_or_fails(outcome, wanted, desc):
+    jobs = mdserve.Jobs(lambda key, landed, failed: outcome(landed, failed), 1)
+    if wanted is OSError:
+        with pytest.raises(OSError):
+            jobs.read(("item", "s", "M1"))
+    else:
+        assert jobs.read(("item", "s", "M1")) == wanted, desc
+
+
 @pytest.mark.parametrize("platform, on_path, wanted, desc", [
     ("darwin", {"open", "xdg-open"}, ["open"], "macOS: open"),
     ("darwin", set(), ["webbrowser"], "macOS without open: webbrowser"),
@@ -199,12 +227,8 @@ async def test_the_footer_offers_browser_while_a_doc_shows(store, sid, doc):
     app = WheelhouseApp(store)
     async with app.run_test(size=(160, 40)) as pilot:
         await select(app, pilot, doc[0])
-        footer = app.screen.query_one(SteadyFooter)
-        for _ in range(100):   # built, not just what a build would show
-            if footer.shown and any(k and k[2] == "Browser" for k in footer.shown):
-                break
-            await pilot.pause(0.02)
-        assert any(k and k[2] == "Browser" for k in footer.shown or ()), "the footer built with Browser"
+        footer = app.screen.query_one(SteadyFooter)   # built, not just what a build would show
+        await until(pilot, lambda: any(k and k[2] == "Browser" for k in footer.shown or ()), "built with Browser")
 
 
 @pytest.mark.anyio
