@@ -229,6 +229,15 @@ the designs. Read the matching `.plan/` doc before changing a feature it covers.
   A doc item's thread and layout there, split or tabbed (`tui.DocPanes`, Ctrl+L):
   `.plan/docs-section.md`.
   Never imports Textual.
+- `mdserve.py`: a doc opened in the browser (#436, Alt+Shift+B, `WheelhouseApp.action_open_in_browser`):
+  a server on `127.0.0.1` started on first use (`DocServer`), behind a per-process token, serving
+  only the docs published to it (read on the command lane, `browser_read`, `read_off`),
+  rendered by markdown-it-py with raw HTML off and a nonce CSP (scripts: its own, and pinned
+  mermaid by its hash), their stamp (polled by the page, which reloads; stat'd here, not read),
+  and the pictures and docs under the doc's directory, resolved, none in a dot directory.
+  `open_url`, by platform: macOS `open`, Windows `os.startfile`, elsewhere (WSL too) `open`, else
+  `xdg-open`, else `webbrowser`; a failure says the URL. Stubbed in tests.
+  Never imports Textual.
 - `compactor.py`: what every compaction scene shares: the cycle's scene (`scene_for`, seeded
   by the cycle's id, never the session's previous one while there's another, unless
   `WHEELHOUSE_SCENE` names one, #340), the cast's

@@ -604,11 +604,11 @@ def test_answer_permission(store, sid, coord, ref, decision, asked, message, ref
     store.db.execute("UPDATE messages SET created_at = '2026-01-01T00:00:00+00:00' WHERE id = ?", (ids["early"],))
     store.db.execute("UPDATE messages SET created_at = (SELECT created_at FROM items WHERE session_id = ? AND ref = 'P1') "
                      "WHERE id = ?", (sid, ids["same"]))
-    store.db.execute("UPDATE messages SET created_at = '2027-01-01T00:00:00+00:00' WHERE id = ?", (ids["coord"],))
+    store.db.execute("UPDATE messages SET created_at = '2999-01-01T00:00:00+00:00' WHERE id = ?", (ids["coord"],))
     cmd, _ = store.post_command(coord, "echo allow", "to check the shell", want_output=True)
     hub.send_or_queue(store, coord, cmd, "allow", now=True)   # what quickshell sends once it has run
     ids["output"] = store.db.execute("SELECT max(id) FROM messages WHERE session_id = ?", (coord,)).fetchone()[0]
-    store.db.execute("UPDATE messages SET created_at = '2027-01-01T00:00:00+00:00' WHERE id = ?", (ids["output"],))
+    store.db.execute("UPDATE messages SET created_at = '2999-01-01T00:00:00+00:00' WHERE id = ?", (ids["output"],))
     store.request(coord, "park")   # told, then cancelled: the wheelhouse's cancel message (store.say_cancelled)
     store.db.execute("UPDATE sessions SET park_told_at = created_at WHERE id = ?", (coord,))
     store.cancel_request(coord, "park")

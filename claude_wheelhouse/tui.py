@@ -70,7 +70,7 @@ from textual.widgets import (
     TextArea,
 )
 
-from . import api, away, callout, compactor, quickshell, repaint, columns, docblocks, docroots, emoji, features, helper, models, ordering, prs, search, steps, subagents, transcript, transcript_usage, tutorial, whatsnew
+from . import api, away, callout, compactor, quickshell, repaint, columns, docblocks, docroots, emoji, mdserve, features, helper, models, ordering, prs, search, steps, subagents, transcript, transcript_usage, tutorial, whatsnew
 from .rows import KIND_COLOUR, KeepColours, RowTips, faded, marked, plain
 from .callout import TourCallout
 from .client import LOST, LocalClient, Unreachable
@@ -188,6 +188,7 @@ CALLS_WAIT = 10   # seconds the app's close waits, in all, for the calls under w
 RENDERING = ("note", "_rendering…_")
 CONVERSATION_RETRY = 2   # seconds before a conversation fetch that brought nothing (unreachable, busy) is tried again
 READING = "_reading…_"   # a conversation while it's fetched off the loop (WheelhouseApp.conversation)
+BROWSER_READ_WAIT = 10.0   # seconds the doc server waits for a doc read for the browser (#436)
 READING_DIALOG = "reading…"   # a dialog's place while what it shows is read (Reading, #391)
 
 
@@ -5427,6 +5428,7 @@ DESCRIBE = {
     "close_helper": "Close the helper, keeping the chat",
     "new_chat": "New chat: the helper forgets this one",
     "doc_layout": "With a doc shown: its thread under it (split), or Doc and Thread as tabs (tabbed); kept",
+    "open_in_browser": "With a doc shown: open it in the browser, rendered as a web page that follows the file",
     "doc_tab(-1)": "With a doc shown tabbed: the tab before",
     "doc_tab(1)": "With a doc shown tabbed: the tab after",
     "tour": ("The tour, while the title bar's badge shows: resume a tour quit in the middle where it was, or take what's new "
@@ -5893,6 +5895,7 @@ class WheelhouseApp(App):
         # act only while a tabbed doc shows (check_action), else go on as before
         Binding("ctrl+pageup", "doc_tab(-1)", "Doc's tab before", show=False, priority=True),
         Binding("ctrl+pagedown", "doc_tab(1)", "Doc's tab after", show=False, priority=True),
+        Binding("alt+shift+b", "open_in_browser", "Browser", key_display="Alt+Shift+B"),   # while a doc shows (#436)
         Binding("alt+t", "tour", "Tour", key_display="Alt+T"),   # shown while the badge is (check_action)
         Binding("ctrl+q", "quit", "Quit", key_display="Ctrl+Q"),
         *BUTTON_KEYS,
@@ -6270,6 +6273,8 @@ class WheelhouseApp(App):
         self.client.disconnect()
         if self.helper is not None:
             self.helper.stop()
+        if getattr(self, "doc_server", None) is not None:
+            self.doc_server.close()
 
     def column_width(self, splitter: Splitter) -> int | None:
         """A column's width with none dragged: the stylesheet's 45 (Q113) where there's room.
@@ -8215,6 +8220,9 @@ class WheelhouseApp(App):
 
     def paint_detail(self) -> None:
         agent, doc, shown = False, self.selected_doc(), self.shown_doc
+        if (doc is not None or shown is not None) != getattr(self, "browser_offered", False):
+            self.browser_offered = not getattr(self, "browser_offered", False)
+            self.refresh_bindings()   # Browser in the footer while a doc shows (check_action, #436)
         self.detail.doc_key = ("file", shown[0]) if shown else None if self.viewing or not doc else self.selected
         self.detail.doc_path, gone = None, ""
         if (editor := getattr(self, "detail_editor", None)) is not None:
@@ -8388,6 +8396,61 @@ class WheelhouseApp(App):
         if isinstance(screen, DocView) and screen.sid is not None and screen.is_mounted:
             return screen.panes, self.client.item(screen.sid, screen.ref), screen.box
         return None, None, None
+
+    def doc_in_front(self) -> tuple | None:
+        """The doc on the screen in front, as the browser's server keys it (#436): ("file", path)
+        for a module's (show_doc, open_doc), ("item", sid, ref) for a doc item's; else None."""
+        screen = self.screen
+        if isinstance(screen, DocView):
+            return ("file", screen.file[0]) if screen.file else ("item", screen.sid, screen.ref)
+        if screen is self.screen_stack[0] and getattr(self, "shown_doc", None):
+            return ("file", self.shown_doc[0])
+        if screen is self.screen_stack[0] and (doc := self.selected_doc()) is not None:
+            return ("item", doc["session_id"], doc["ref"])
+        return None
+
+    def browser_doc(self, key: tuple) -> dict | None:
+        """A doc published to the browser (mdserve.DocServer.read), read through the client as
+        its viewer reads it: {title, path, text, stamp, warn}; None if it can't be shown."""
+        if key[0] == "file":
+            read = self.client.read_doc(key[1])
+            if not read or read.get("refused"):
+                return None
+            return {"title": os.path.basename(key[1]), "path": os.path.realpath(key[1]), "text": read.get("text") or "",
+                    "stamp": read.get("stamp") or read.get("gone") or "", "warn": "The file has gone." if read.get("gone") else ""}
+        item, doc = self.client.item(key[1], key[2]), self.client.document(key[1], key[2])
+        if item is None or doc is None:
+            return None
+        return {"title": f"{item['ref']} · {item['title']}", "path": doc_path(item, doc), "text": doc["text"] or "",
+                "stamp": doc["stamp"] or doc["gone"] or "", "warn": "The file has gone: this is the last text read." if doc["gone"] else ""}
+
+    def action_open_in_browser(self) -> None:
+        """Alt+Shift+B: the doc in front opened in the browser (mdserve), its server started on
+        first use; the page reloads itself as the file changes."""
+        key = self.doc_in_front()
+        if key is None:
+            return
+        if getattr(self, "doc_server", None) is None:
+            self.doc_server = mdserve.DocServer(self.browser_read)
+        url = self.doc_server.url(key)
+        try:
+            opened = mdserve.open_url(url)
+        except OSError as e:
+            opened, why = False, f" ({e})"
+        else:
+            why = ""
+        if not opened:
+            self.notify(f"Couldn't open the browser{why}: {url}", severity="warning")
+
+    def browser_read(self, key: tuple) -> dict | None:
+        """browser_doc for the doc server, asked on its thread: read as the UI's reads are
+        (read_off, #391), on the command lane through the daemon, never blocking the UI thread
+        on it, one job at a time per doc (mdserve.Jobs), waited for here up to
+        BROWSER_READ_WAIT seconds. A timeout or the read's error is raised: the server's 503."""
+        if getattr(self, "browser_jobs", None) is None:
+            self.browser_jobs = mdserve.Jobs(lambda k, landed, failed: self.call_from_thread(
+                self.read_off, lambda: self.browser_doc(k), landed, failed), BROWSER_READ_WAIT)
+        return self.browser_jobs.read(key)
 
     def repaint_doc(self) -> None:
         """The doc in front painted again: Detail's, and a full-screen one's."""
@@ -9753,6 +9816,8 @@ class WheelhouseApp(App):
             return parameters[0] != self.show_finished
         if action in ("doc_tab", "doc_layout"):   # only while a doc item shows: tabbed, for its tabs
             return self.doc_here()[1] is not None and (action == "doc_layout" or self.doc_layout == TABBED)
+        if action == "open_in_browser":   # Alt+Shift+B: only while a doc shows (#436)
+            return self.doc_in_front() is not None
         if action == "tour":   # Alt+T: only while the badge offers something
             return bool(getattr(self, "badge", None) and self.badge.display)
         return True

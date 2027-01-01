@@ -156,6 +156,7 @@ source = { editable = "." }
 dependencies = [
     { name = "claude-agent-sdk" },
     { name = "httpx2" },
+    { name = "markdown-it-py" },
     { name = "mcp" },
     { name = "rich" },
     { name = "sse-starlette" },
@@ -188,6 +189,7 @@ stats = [
 requires-dist = [
     { name = "claude-agent-sdk", specifier = ">=0.2.164" },
     { name = "httpx2", specifier = ">=2.13" },
+    { name = "markdown-it-py", specifier = ">=4" },
     { name = "mcp", specifier = ">=2.2" },
     { name = "rich", specifier = ">=15,<16" },
     { name = "sse-starlette", specifier = ">=3.5" },
