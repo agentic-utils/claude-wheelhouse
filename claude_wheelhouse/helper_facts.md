@@ -1,4 +1,4 @@
-<!-- fact sheet stamp: version 350, 2027-01-02T15:08:35Z, source 1daed3d9dcdc487b (make facts restamps it: AGENTS.md) -->
+<!-- fact sheet stamp: version 351, 2027-01-02T15:22:08Z, source 1daed3d9dcdc487b (make facts restamps it: AGENTS.md) -->
 # Wheelhouse fact sheet
 
 What the helper chat knows before any question. The guide below is written by hand; the
