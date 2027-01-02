@@ -163,14 +163,11 @@ def tab_compaction(store, sid: str, end: bool = False, hook: dict | None = None)
             if hook.get("trigger", "auto") != "auto":
                 store.start_compaction(sid, "person", "compacting", tokens=sizes.get("context"))
             return
-        row = store.compaction(sid)
-        if row is None or row["state"] != "compacting":   # none under way: Claude Code's own
-            cid = store.start_compaction(sid, "auto", "compacting", tokens=sizes.get("before"))
-        else:
-            cid = row["id"]
-        if cid:
-            store.move_compaction(sid, cid, "completed", compacted_note(sizes.get("before"), sizes.get("after")),
-                                  sizes.get("before"))
+        row, note = store.compaction(sid), compacted_note(sizes.get("before"), sizes.get("after"))
+        if row is not None and row["state"] == "compacting":   # a typed /compact's, from PreCompact
+            store.move_compaction(sid, row["id"], "completed", note, sizes.get("before"))
+        else:   # none under way: Claude Code's own, begun and completed in one transaction
+            store.book_compaction(sid, "auto", note, sizes.get("before"))
     except Exception as e:   # a locked or missing database: the hook says nothing to Claude Code
         print(f"wheelhouse: compaction not recorded: {e}", file=sys.stderr)
 

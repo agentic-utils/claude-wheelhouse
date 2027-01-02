@@ -1345,6 +1345,20 @@ class Store:
                 return None
             return self.begin_cycle(db, sid, origin, state, then, tokens)
 
+    def book_compaction(self, sid: str, origin: str, why: str = "", tokens: int | None = None) -> str | None:
+        """A compaction the host or a tab learns of only once it is done (#438: Claude Code's own,
+        or a /compact typed in the session): begun and completed in one transaction, so a locked
+        database leaves nothing half-written. Its id, or None if a cycle is active already or the
+        session has gone. It runs whatever else is under way, so no operation refuses it."""
+        with self.tx() as db:
+            s = db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
+            if s is None or compacting_now(s):
+                return None
+            cid = self.begin_cycle(db, sid, origin, "compacting", None, tokens)
+            db.execute("UPDATE sessions SET compaction = 'completed', compaction_at = ? WHERE id = ?", (stamp(), sid))
+            self.staged(db, sid, "completed", why)
+            return cid
+
     def move_compaction(self, sid: str, cid: str, state: str, why: str = "", tokens: int | None = None) -> bool:
         """The host moves its cycle on: only the cycle it holds (cid), and only while active, so a
         cycle the hub's sweep has ended stays ended. Whether it moved. An end lets the cut-off go."""

@@ -1202,12 +1202,16 @@ class Host:
         print(f"{now()} PreCompact ({inp.get('trigger')}): {inp.get('transcript_path')}", file=sys.stderr, flush=True)
         return {}
 
-    def book_auto(self, pre: int | None, post: int | None) -> None:
-        """Claude Code's own compaction of the session, at full context, as its compact_boundary
-        says: booked as a cycle completed in one go, with its sizes before and after. None while
-        another cycle is active: that cycle's end says what happened."""
-        if cid := self.store.start_compaction(self.sid, "auto", "compacting", tokens=pre):
-            self.store.move_compaction(self.sid, cid, "completed", compacted_note(pre, post), pre)
+    def book_auto(self, meta: dict, pre: int | None, post: int | None) -> None:
+        """A compaction of the session the host didn't drive, as its compact_boundary says:
+        Claude Code's own at full context (trigger auto), or a /compact typed in the session
+        (manual, the person's). Booked as a cycle completed in one go, with its sizes before and
+        after. None while another cycle is active: that cycle's end says what happened."""
+        origin = "person" if meta.get("trigger") == "manual" else "auto"
+        try:
+            self.store.book_compaction(self.sid, origin, compacted_note(pre, post), pre)
+        except sqlite3.OperationalError as e:   # a locked database: the compaction happened regardless
+            print(f"{now()} {e}: compaction not recorded", file=sys.stderr, flush=True)
 
     # Claude Code's messages
 
@@ -1251,9 +1255,12 @@ class Host:
                     meta = m.data.get("compact_metadata") or m.data.get("compactMetadata") or {}
                     pre, self.compacted_to = transcript.boundary_tokens(meta)
                     self.compacted_from = pre or 0
-                    # Claude Code's own, mid-turn. A wheelhouse /compact's is its cycle's, even one given up on (late_key)
-                    if self.cycle is None and self.late_key is None:
-                        self.book_auto(pre, self.compacted_to)
+                    # one the host didn't drive: booked now. A wheelhouse /compact's belongs to its cycle, and
+                    # one whose cycle gave up (late_key: timed out or called off, its turn still running) is
+                    # left unbooked, as before #438. A subagent's never reaches this stream (#438), but
+                    # would carry its parent_tool_use_id
+                    if self.cycle is None and self.late_key is None and not m.data.get("parent_tool_use_id"):
+                        self.book_auto(meta, pre, self.compacted_to)
                 elif isinstance(m, ResultMessage):
                     ended = [self.sent.pop(k) for k in self.taken_up if k in self.sent]
                     if not ended and self.sent and getattr(m, "origin", None) is None:

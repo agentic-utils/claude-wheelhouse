@@ -284,14 +284,16 @@ def test_writing_in_once_the_quiet_marks_compact_has_gone_is_refused(host, store
     assert [m["draft"] for m in store.messages(sid) if m["author"] == "person"] == [1]
 
 
-@pytest.mark.parametrize("boundary, then, desc", [
-    (False, "end", "a subagent's compaction, then the turn ends: nothing booked, nothing failed"),
-    (False, "timeout", "a subagent's compaction, then past COMPACT_TIMEOUT: nothing booked, nothing failed"),
-    (True, "end", "the session's own: completed at its boundary, mid-turn, with its sizes"),
-    (True, "timeout", "the session's own, its turn still running: completed at its boundary"),
+@pytest.mark.parametrize("boundary, then, origin, desc", [
+    (None, "end", None, "a subagent's compaction, then the turn ends: nothing booked, nothing failed"),
+    (None, "timeout", None, "a subagent's compaction, then past COMPACT_TIMEOUT: nothing booked, nothing failed"),
+    ("auto", "end", "auto", "the session's own: completed at its boundary, mid-turn, with its sizes"),
+    ("auto", "timeout", "auto", "the session's own, its turn still running: completed at its boundary"),
+    ("manual", "end", "person", "a /compact typed in the session: the person's, not Claude Code's"),
+    ("subagent", "end", None, "a boundary carrying a parent_tool_use_id (a subagent's): not booked"),
 ])
 def test_claude_codes_own_compaction_is_booked_only_at_the_sessions_boundary(streamed, store, sid, monkeypatch,
-                                                                            boundary, then, desc):
+                                                                            boundary, then, origin, desc):
     """#438: PreCompact (trigger auto) fires for a subagent's own compaction too, whose boundary
     never reaches the session's stream. It starts no cycle: the session's own boundary books one,
     completed in one go, and nothing is left to refuse request_compact."""
@@ -299,7 +301,10 @@ def test_claude_codes_own_compaction_is_booked_only_at_the_sessions_boundary(str
     store.set_runner(sid, "sdk")
     h = streamed
     seen = []
-    meta = {"compact_metadata": {"preTokens": 950_000, "postTokens": 31_000}}
+    meta = {"compact_metadata": {"trigger": "manual" if boundary == "manual" else "auto",
+                                 "preTokens": 950_000, "postTokens": 31_000}}
+    if boundary == "subagent":
+        meta["parent_tool_use_id"] = "toolu_1"
 
     async def go():
         await h.turn("work")
@@ -316,8 +321,8 @@ def test_claude_codes_own_compaction_is_booked_only_at_the_sessions_boundary(str
     run(go())
     c = store.compaction(sid)
     assert seen == [None] and h.cycle is None, f"{desc}: {seen}"
-    if boundary:
-        assert (c["state"], c["origin"]) == ("completed", "auto"), desc
+    if origin:
+        assert (c["state"], c["origin"]) == ("completed", origin), desc
         assert store.item(sid, c["item"])["status"] == "done", desc
         assert store.thread(sid, c["item"])[-1]["body"] == "950k → 31k", f"{desc}: before and after"
         assert store.item(sid, c["item"])["title"] == "Compact demo: 950k context", desc
@@ -635,6 +640,23 @@ def test_interrupt_after_the_notes_came_never_compacts(host, store, sid):
     run(host.poll())
     assert not any(q.startswith("/compact") for q in host.client.queries), host.client.queries
     assert store.compaction(sid)["state"] == "cancelled" and host.cycle is None and host.late_key is None
+
+
+def test_a_locked_write_never_leaves_a_booked_compaction_half_written(streamed, store, sid, monkeypatch):
+    """PR 441 review: a compaction seen at its boundary is begun and completed in one
+    transaction; a lock on it books nothing, and never leaves the session blue."""
+    import sqlite3
+    from claude_wheelhouse.store import Store
+    store.set_runner(sid, "sdk")
+    real = Store.staged
+
+    def locked(db, sid_, state, why=""):
+        if state == "completed":
+            raise sqlite3.OperationalError("database is locked")
+        real(db, sid_, state, why)
+    monkeypatch.setattr(Store, "staged", staticmethod(locked))
+    streamed.book_auto({"trigger": "auto"}, 950_000, 31_000)
+    assert store.compaction(sid)["state"] is None and not compacting_now(store.session(sid))
 
 
 def test_a_locked_context_write_never_stops_a_cycle_ending(host, store, sid, monkeypatch):
