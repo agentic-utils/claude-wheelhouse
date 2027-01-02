@@ -147,24 +147,27 @@ def hook_input() -> dict:
 
 
 def tab_compaction(store, sid: str, end: bool = False, hook: dict | None = None) -> None:
-    """A tab's compaction (#244), from the plugin's hooks: Claude Code's PreCompact starts a
-    cycle at compacting (auto, its own at full context; manual, /compact typed: the person's),
-    and its SessionStart after a compaction (end) completes it. The tab's own typing is the
-    tab's: only what the wheelhouse sends it is held. Never fails the hook: a compaction goes
-    ahead whatever the wheelhouse records."""
+    """A tab's compaction (#244), from the plugin's hooks. A /compact typed in the tab (PreCompact,
+    trigger manual) starts a cycle at compacting, and its SessionStart after a compaction (end)
+    completes it. Claude Code's own at full context (trigger auto) starts none (#438): the hook
+    fires for a subagent's own compaction too, whose end never comes. It is booked at that
+    SessionStart instead, which follows the session's own alone, completed in one go. The tab's
+    own typing is the tab's: only what the wheelhouse sends it is held. Never fails the hook: a
+    compaction goes ahead whatever the wheelhouse records."""
     from .store import compacted_note
     from .transcript import tail_sizes
     hook = hook or {}
     try:
         sizes = tail_sizes(hook.get("transcript_path"))
-        row = store.compaction(sid)
-        if end:
-            if row is not None and row["state"] == "compacting":
-                store.move_compaction(sid, row["id"], "completed", compacted_note(sizes.get("before"), sizes.get("after")),
-                                      sizes.get("before"))
-        else:
-            store.start_compaction(sid, "auto" if hook.get("trigger", "auto") == "auto" else "person", "compacting",
-                                   tokens=sizes.get("context"))
+        if not end:
+            if hook.get("trigger", "auto") != "auto":
+                store.start_compaction(sid, "person", "compacting", tokens=sizes.get("context"))
+            return
+        row, note = store.compaction(sid), compacted_note(sizes.get("before"), sizes.get("after"))
+        if row is not None and row["state"] == "compacting":   # a typed /compact's, from PreCompact
+            store.move_compaction(sid, row["id"], "completed", note, sizes.get("before"))
+        else:   # none under way: Claude Code's own, begun and completed in one transaction
+            store.book_compaction(sid, "auto", note, sizes.get("before"))
     except Exception as e:   # a locked or missing database: the hook says nothing to Claude Code
         print(f"wheelhouse: compaction not recorded: {e}", file=sys.stderr)
 
