@@ -476,6 +476,11 @@ FEATURES: tuple[Feature, ...] = (
     Feature("doc-in-browser", UNRELEASED, ADVANCED,
             note="Alt+Shift+B (Browser, in the footer while a doc shows) opens the doc in your browser, rendered "
                  "as a web page with its tables, code and mermaid diagrams, which reloads itself as the file changes."),
+    Feature("session-remove-items", UNRELEASED, ADVANCED,
+            note="Ask a session to prune its inbox and it removes its own obsolete docs, decisions, PRs, commands "
+                 "and finished tasks, as your Delete would, leaving one done task that names what went and why. "
+                 "It never takes a question, running work, anything you pinned or anything you're awaiting a "
+                 "reply on. Alt+V then Ctrl+R brings any back."),
     Feature("live-model-list", UNRELEASED, ADVANCED,
             note="The models on offer come from your own Claude Code, so a new model (Opus 5.6, say) appears "
                  "without a wheelhouse update. A session already on an older model keeps it."),

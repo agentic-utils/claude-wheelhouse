@@ -116,6 +116,10 @@ the designs. Read the matching `.plan/` doc before changing a feature it covers.
   prefixes their titles, Detail shows `flag_why`, and `bar_session` acts on a flagged item's own
   session. `tidy` closes as Delete does (`hub.close_item`, `hub.delete_family`, `store.closable`)
   only with a question of its own the person answered (`Store.person_said`), which it then closes.
+  Every session's `remove_items` (#440) shares tidy's clearing (`mcp_server.clear`) with its own rule
+  (`mcp_server.remove_skip`): only the person's own pin protects (`items.person_pinned`, set by
+  `Store.set_pinned`; a doc's default pin and the session's don't), a pinned one is unpinned first as Delete
+  does, and `Store.record_removal` posts a done task marked `store.REMOVAL_TRACE` as the person's record.
   `send` goes at once by default (`now`); `send_queue`, `close_session` (#416) and `park_sessions` (#420)
   share the Send button's, Stop & Forget's and Park's code (`hub.send_queue`, `hub.force`, `Store.request`;
   the last two through `mcp_server.act_on` and `targets`), `close_session` and `park_sessions` only with

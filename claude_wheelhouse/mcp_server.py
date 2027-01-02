@@ -16,8 +16,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from . import authcheck, docroots, features, fingerprint, hub, liveness, models, monitor, steps, transcript, watchdog
 from .store import (COORDINATOR, COORDINATOR_NAME, FROM_COORDINATOR, GONE_TEXT, OFFERS_RULE, PERMISSION_DECISIONS,
-                    Refused, SessionGone, Store, can_queue, closable, family, is_coordinator, mcp_named, mcp_servers,
-                    operating, pinned, redacted, runner, standing, wheelhouse_item)
+                    REMOVAL_TRACE, Refused, SessionGone, Store, can_queue, closable, family, is_coordinator, mcp_named,
+                    mcp_servers, operating, person_pinned, pinned, redacted, runner, standing, wheelhouse_item)
 from .store import mode as send_mode
 
 HEARTBEAT_SECONDS = 30
@@ -115,6 +115,68 @@ def suggest_command(command: str, why: str, want_output: bool = False) -> str:
     it uses that may need signing in (gcloud, gh, aws...): suggest that CLI's login too."""
     ref, _ = _store.post_command(_sid, command, why, bool(want_output))
     return "\n".join([f"{ref}: shown", *authcheck.notes(command, ref)])   # posted first: a check takes up to 10 s
+
+
+def remove_skip(busy: set):
+    """remove_items' rule (#440): why it leaves an item alone, None if it removes it. What
+    Delete refuses, and more: only a doc, decision, PR, command, or task or subagent once
+    settled; never one the person pinned themselves (a doc's default pin, or the session's
+    own, doesn't count), one with the person's word on it awaiting a reply (busy), nor one with
+    an open question, or such a word, under it. An unseen decision goes: the record names it."""
+    def skip(item, kin: list) -> str | None:
+        if item is None or wheelhouse_item(item["answer"]):
+            return "no such item in this session"
+        if item["answer"] == REMOVAL_TRACE:
+            return "a record of a removal: the person's to delete"
+        if item["kind"] not in REMOVABLE:
+            return (f"a {item['kind']}: the person's to close" if item["kind"] != "question" or item["status"] != "open"
+                    else "an open question, waiting on the person")
+        if not closable(item):
+            return f"a {item['status']} {item['kind']}: only a settled one can go"
+        if person_pinned(item):
+            return "pinned by the person"
+        if (sid := item["session_id"], item["ref"]) in busy:
+            return "the person's message on it awaits your reply"
+        if any(map(open_question, kin)):
+            return "an open question under it, waiting on the person"
+        if waiting := [k["ref"] for k in kin if (sid, k["ref"]) in busy]:
+            return f"the person's message on {', '.join(waiting)} under it awaits your reply"
+        return "removed already" if standing(item) == "finished" else None
+    return skip
+
+
+# what remove_items may take: never a question or permission, the person's to close
+REMOVABLE = ("doc", "decision", "pr", "command", "task", "agent")
+
+
+@wheelhouse_tool
+def remove_items(refs: list[str], why: str) -> str:
+    """Remove items of your own from the person's inbox, as their Delete key does: a doc, a
+    decision (unseen ones too), a PR row (never the PR itself), a suggested command, a task or
+    subagent once it is done, dropped or failed, with whatever is under it. Use it when items
+    are obsolete, or the person asks you to prune. why: one short line, shown to the person.
+    Each ref is refused, with its reason, while the rest go: a question, one with an open
+    question under it, a running or blocked task or subagent, one with the person's message
+    on it you haven't answered, and one the person pinned. The person sees one line, "removed
+    3 items: D1, D3, M2 (why)", and can bring any back. A removed item stays removed: posting
+    a doc's path again brings it back, as you're saying it matters again, but nothing
+    automatic does (a PR found again, GitHub's status). Returns what went and what didn't."""
+    why = " ".join(why.split())
+    if not why:
+        raise ValueError("why must say, in one short line, why these items can go")
+    if not refs:
+        raise ValueError("refs must name at least one of your items")
+    busy = _store.awaiting() | {(m["session_id"], m["item_ref"]) for m in _store.drafts(_sid)}
+    done, skipped = clear(_sid, refs, remove_skip(busy), unpin=True)
+    said = []
+    if done:
+        record = _store.record_removal(_sid, done, why)
+        said.append(f"removed {len(done)}: {', '.join(r['ref'] for r in done)} (the person's record of it: {record})")
+    else:
+        said.append("removed nothing")
+    if skipped:
+        said.append(f"kept {', '.join(skipped)}")
+    return "; ".join(said)
 
 
 # a change of work: a task finished or dropped, a question answered. Its reply lists what is
@@ -1079,9 +1141,13 @@ def tidy_skip(item, kin: list) -> str | None:
     return "finished already" if standing(item) == "finished" else None
 
 
-def tidy_one(s, refs: list[str]) -> tuple[str, int]:
-    """tidy for one session: what it cleared and what it skipped, and why, and how many it cleared."""
-    sid, done, skipped = s["id"], [], []
+def clear(sid: str, refs: list[str], skip, unpin: bool = False) -> tuple[list, list[str]]:
+    """Each of a session's refs cleared as the person's Delete clears it (hub.close_item, or
+    hub.delete_family with its children), unless skip(item, kin) says why not: tidy's and
+    remove_items'. unpin: a pinned one's pin cleared first, as Delete clears the pin it asks
+    about, else it would still show (remove_items: skip has refused the person's own pins).
+    (The rows cleared, as they stood; each one skipped, "T4 (why)")."""
+    done, skipped = [], []
     rows = _store.items(sid)
     for given in dict.fromkeys(r.strip().lstrip("#") for r in refs if r.strip()):
         try:
@@ -1091,19 +1157,27 @@ def tidy_one(s, refs: list[str]) -> tuple[str, int]:
             continue
         item = _store.item(sid, ref)
         kin = [] if item is None else family(rows, ref)
-        why = tidy_skip(item, kin)
+        why = skip(item, kin)
         if why is None:
             try:
+                if unpin and pinned(item):
+                    _store.set_pinned(sid, ref, False)
                 if kin:
                     hub.delete_family(_store, sid, ref)
                 else:
                     hub.close_item(_store, sid, ref, True)
-                done.append(ref)
+                done.append(item)
                 continue
             except (KeyError, ValueError) as e:
                 why = e.args[0] if e.args else str(e)
         skipped.append(f"{ref} ({why})")
-    name = hub.display_name(s)
+    return done, skipped
+
+
+def tidy_one(s, refs: list[str]) -> tuple[str, int]:
+    """tidy for one session: what it cleared and what it skipped, and why, and how many it cleared."""
+    done, skipped = clear(s["id"], refs, tidy_skip)
+    name, done = hub.display_name(s), [r["ref"] for r in done]
     return "; ".join(part for part in (f"tidied {len(done)} in {name}: {', '.join(done)}" if done
                                        else f"tidied nothing in {name}",
                                        f"skipped {', '.join(skipped)}" if skipped else "") if part), len(done)

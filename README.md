@@ -302,6 +302,14 @@ session.
   pinned children, and `Alt+V` never hides one. `Delete` on a pinned item asks first ("Delete
   pinned M2? The file stays on disk.", No by default), saying so too if a comment of
   yours on it awaits a reply; Yes clears its pin and deletes it.
+- **A session prunes its own items.** Ask a session to tidy up and it calls `remove_items`,
+  which does what your `Delete` does to its own docs, decisions (unseen ones too), PR rows,
+  suggested commands and done tasks and subagents. It never takes a question, running or
+  blocked work, one you pinned yourself (a doc's default pin doesn't count), or one with your
+  message awaiting its reply. It leaves one done task, "removed 3 items: D1, D3, M2 (obsolete)",
+  listing them and naming any unseen decisions. `Alt+V` then `Ctrl+R` brings any back. Nothing
+  automatic revives one (a PR found again, GitHub's status); the session posting a doc's path
+  again does.
 - **A doc's thread.** Select a doc and Detail shows it with its thread: **split** (the
   default), the doc above and its thread and the answer box below, the line between them
   kept as `layout.doc-thread` (with no comment yet, the box alone, so the doc has the
