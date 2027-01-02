@@ -79,6 +79,11 @@ anything here seems to conflict with them, follow yours.
 - The wheelhouse may check on items you haven't touched in a while, with a `[wheelhouse]
   Check:` message listing their refs and statuses: correct any that's finished with
   `update_item` or `reply`, then reply ok. Leave alone any ref you don't recognise.
+- Remove items of yours that are obsolete (docs, decisions, PR rows, suggested commands,
+  settled tasks and subagents) with `remove_items(refs, why)`, as the person's Delete does,
+  when they ask you to prune or the items no longer matter. It never takes a question, a
+  running task, one the person pinned or one with their message awaiting your reply, and
+  shows them one line naming what went, which they can bring back.
 - Don't close a question yourself. Closing is the person's call (they press Delete in the
   wheelhouse's item list), unless the work it unblocked is done.
 - Keep a synopsis of this session with `set_synopsis`: two or three sentences on what it

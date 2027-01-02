@@ -1,4 +1,4 @@
-<!-- fact sheet stamp: version 349, 2027-01-01T00:33:54Z, source f56974aa9b97dba2 (make facts restamps it: AGENTS.md) -->
+<!-- fact sheet stamp: version 350, 2027-01-02T15:08:35Z, source 1daed3d9dcdc487b (make facts restamps it: AGENTS.md) -->
 # Wheelhouse fact sheet
 
 What the helper chat knows before any question. The guide below is written by hand; the
@@ -444,4 +444,5 @@ The app's command line args (make args). Give them to make run in ARGS, for exam
 - MAX_CORES caps the CPUs the app, the daemon and every session they launch may use, with all they start, so other work on the machine keeps the rest (Linux).
 - A PR shows the branch it merges into and its own, as target <= source, when you hover over it (in the PRs pane or the inbox) and in Detail.
 - Alt+Shift+B (Browser, in the footer while a doc shows) opens the doc in your browser, rendered as a web page with its tables, code and mermaid diagrams, which reloads itself as the file changes.
+- Ask a session to prune its inbox and it removes its own obsolete docs, decisions, PRs, commands and finished tasks, as your Delete would, leaving one done task that names what went and why. It never takes a question, running work, anything you pinned or anything you're awaiting a reply on. Alt+V then Ctrl+R brings any back.
 - The models on offer come from your own Claude Code, so a new model (Opus 5.6, say) appears without a wheelhouse update. A session already on an older model keeps it.

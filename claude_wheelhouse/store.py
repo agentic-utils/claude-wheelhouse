@@ -154,7 +154,9 @@ DECISION_FIELDS = (("why", "Why"),)
 # 39: the coordinator's other session controls (#428): relaunch_sessions, compact_session,
 # interrupt_session, rename_session, set_send_mode, set_model, set_effort, fork_session and
 # reconnect_mcp, and the protocol rule to use them. An older coordinator has none of them.
-PROTOCOL_VERSION = 39
+# 40: remove_items (#440), with which a session removes its own items as the person's Delete does,
+# and the protocol lines on it: an older MCP server has no such tool.
+PROTOCOL_VERSION = 40
 # the least time between two compactions a session asks for itself (request_compact), so a
 # confused one can't loop: seconds since its last accepted request
 MODEL_COMPACT_GAP = 30 * 60
@@ -231,6 +233,13 @@ NOT_THE_SESSIONS = "{ref} is the wheelhouse's own record of a compaction: there'
 CYCLE_HELD = "{name} is compacting: sent once it's done"
 # the cycle's task item (#244), the wheelhouse's own: never in what the session is told or lists
 COMPACTION_TASK = '{"from": "compaction"}'
+# a remove_items call's record for the person (#440, Store.record_removal): a done task, marked in its
+# answer column so remove_items never takes it. The session lists it; only the person deletes it
+REMOVAL_TRACE = '{"from": "remove_items"}'
+REMOVAL_REFS = 10   # refs a removal record's title names, at most: its body names every one
+# how the person brings a removed item back, in the record's body
+REMOVAL_RESTORE = ("To bring any back: Alt+V shows finished items; mark them (Space) and press Ctrl+R, "
+                   "as for anything Delete closed.")
 # the task item's status at each state, and its note there ({origin}, {why}: stage notes)
 COMPACTION_ITEM = {"requested": ("running", "asked for by {origin}"), "preparing": ("running", "collecting notes"),
                    "compacting": ("running", "compacting"), "completed": ("done", "{why}"),
@@ -541,6 +550,9 @@ ADDED_COLUMNS = [("sessions", "end_requested_at", "TEXT"), ("sessions", "park_re
                  # kept out of reach of clearing the inbox (pinned): a doc by default, anything once the person pins it.
                  # No default: a row older code inserts takes its kind's (items_pinned_by_kind)
                  ("items", "pinned", "INTEGER"),
+                 # whether the person set the pin (Store.set_pinned), not a doc's default or the session's own:
+                 # only theirs protects an item from its session's remove_items (#440, person_pinned)
+                 ("items", "person_pinned", "INTEGER NOT NULL DEFAULT 0"),
                  # a compaction the session asked for itself (request_compact): its keep text while
                  # pending, and when it last asked, for MODEL_COMPACT_GAP
                  ("sessions", "compact_request", "TEXT"), ("sessions", "compact_requested_at", "TEXT"),
@@ -803,6 +815,10 @@ class Store:
                 # already dismissed or deleted (finished, standing), which a pin would bring back
                 db.execute(f"""UPDATE items SET pinned = (kind = 'doc' AND coalesce(dismissed NOT IN
                                ('{DELETED}', status), 1))""")
+            if ("items", "person_pinned") in added:
+                # a pin from before the column: a doc's may be its default, so it counts as the person's
+                # only on anything else, which no default pins (#440)
+                db.execute("UPDATE items SET person_pinned = 1 WHERE pinned AND kind != 'doc'")
             if ("items", "session_at") in added:
                 # the session's latest word on each item before the column (a note, reply or
                 # status, author claude), so an item it updated a minute ago isn't in doubt
@@ -2587,13 +2603,34 @@ class Store:
                            (closed, DELETED, now(), sid, r["ref"]))
         return [r["ref"] for r in rows if not spared(r)]
 
-    def set_pinned(self, sid: str, ref: str, pinned: bool) -> None:
-        """The person pins an item, or clears its pin (the inbox's pin column): pinned, clearing
-        the inbox never takes it (family, standing)."""
+    def record_removal(self, sid: str, removed: list, why: str) -> str:
+        """What a session's remove_items took (#440), in one line for the person: a done task
+        titled "removed 3 items: D1, D3, M2 (obsolete)", naming the unseen decisions among them,
+        with each ref and title and how to bring them back in its body (REMOVAL_RESTORE), and a
+        note on each item saying why. removed: the items' rows as they stood before. Returns its ref."""
+        refs = [r["ref"] for r in removed]
+        unseen = [r["ref"] for r in removed if r["kind"] == "decision" and r["status"] == "unseen"]
+        named = ", ".join(refs[:REMOVAL_REFS]) + (f" and {len(refs) - REMOVAL_REFS} more" if len(refs) > REMOVAL_REFS else "")
+        title = (f"removed {len(refs)} item{'s' if len(refs) != 1 else ''}: {named} ({why})"
+                 + (f"; unseen decisions among them: {', '.join(unseen)}" if unseen else ""))
+        body = "\n".join([f"The session removed these from its inbox: {why}", "",
+                           *[f"- {r['ref']} ({r['kind']}{', unseen' if r['ref'] in unseen else ''}): {r['title']}"
+                             for r in removed], "", REMOVAL_RESTORE])
         with self.tx() as db:
             self._require(db, sid)
-            done = db.execute("UPDATE items SET pinned = ? WHERE session_id = ? AND ref = ?",
-                              (int(pinned), sid, ref)).rowcount
+            ref = self._insert_item(db, sid, "task", title, body, "done")
+            db.execute("UPDATE items SET answer = ? WHERE session_id = ? AND ref = ?", (REMOVAL_TRACE, sid, ref))
+            for r in refs:
+                self._said(db, sid, r, f"removed by its session ({ref}): {why}", "note")
+        return ref
+
+    def set_pinned(self, sid: str, ref: str, pinned: bool) -> None:
+        """The person pins an item, or clears its pin (the inbox's pin column): pinned, clearing
+        the inbox never takes it (family, standing), nor its session's remove_items (person_pinned)."""
+        with self.tx() as db:
+            self._require(db, sid)
+            done = db.execute("UPDATE items SET pinned = ?, person_pinned = ? WHERE session_id = ? AND ref = ?",
+                              (int(pinned), int(pinned), sid, ref)).rowcount
         if not done:
             raise KeyError(f"no item {ref} in this session")
 
@@ -2983,6 +3020,16 @@ def pinned(item) -> bool:
     finished with F off. Not on a row from older code, which has no such column (or NULL)."""
     try:
         return bool(item["pinned"])
+    except (KeyError, IndexError):
+        return False
+
+
+def person_pinned(item) -> bool:
+    """Whether the person pinned an item themselves (items.person_pinned): not a doc's default
+    pin, nor one its session set posting it. Only theirs keeps it from its session's
+    remove_items (#440). Not on a row from older code, which has no such column."""
+    try:
+        return bool(item["person_pinned"])
     except (KeyError, IndexError):
         return False
 
