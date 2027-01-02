@@ -54,7 +54,6 @@ STARTS = {
     "relaunch": lambda h, s: s.command(h.sid, "compact", origin="relaunch"),
     "park": parked_first,
     "quiet": quiet,
-    "auto": lambda h, s: run(h.pre_compact({"trigger": "auto"}, None, None)),
 }
 STEPS = {"poll": lambda h, s: run(h.poll()), "notes": lambda h, s: notes(h),
          "compacted": lambda h, s: end(h, compacted=True)}
@@ -71,7 +70,6 @@ STEPS = {"poll": lambda h, s: run(h.poll()), "notes": lambda h, s: notes(h),
      "Park's Compact first: requested from the press (round 4), /compact once parked, then nothing"),
     ("quiet", ["poll", "notes", "compacted"], [None, "preparing", "compacting", "completed"],
      ["This session has been quiet 8 hours", "/compact keep Q1"], "the quiet mark: asked, then compacted"),
-    ("auto", ["compacted"], ["compacting", "completed"], [], "Claude Code's own: blue from PreCompact, nothing sent"),
 ])
 def test_each_start_route_runs_the_whole_cycle(host, store, sid, origin, steps, states, sent, desc):
     store.set_runner(sid, "sdk")
@@ -286,26 +284,47 @@ def test_writing_in_once_the_quiet_marks_compact_has_gone_is_refused(host, store
     assert [m["draft"] for m in store.messages(sid) if m["author"] == "person"] == [1]
 
 
-def test_claude_codes_own_compaction_ends_its_cycle_at_the_boundary_mid_turn(streamed, store, sid):
-    """Review 1: auto-compaction fires mid-turn; the cycle ends at its compact_boundary, not at
-    the end of a long turn, so the session isn't closed for the rest of it."""
-    from test_host import boundary
+@pytest.mark.parametrize("boundary, then, desc", [
+    (False, "end", "a subagent's compaction, then the turn ends: nothing booked, nothing failed"),
+    (False, "timeout", "a subagent's compaction, then past COMPACT_TIMEOUT: nothing booked, nothing failed"),
+    (True, "end", "the session's own: completed at its boundary, mid-turn, with its sizes"),
+    (True, "timeout", "the session's own, its turn still running: completed at its boundary"),
+])
+def test_claude_codes_own_compaction_is_booked_only_at_the_sessions_boundary(streamed, store, sid, monkeypatch,
+                                                                            boundary, then, desc):
+    """#438: PreCompact (trigger auto) fires for a subagent's own compaction too, whose boundary
+    never reaches the session's stream. It starts no cycle: the session's own boundary books one,
+    completed in one go, and nothing is left to refuse request_compact."""
+    from claude_agent_sdk import SystemMessage
     store.set_runner(sid, "sdk")
     h = streamed
-    states = []
+    seen = []
+    meta = {"compact_metadata": {"preTokens": 950_000, "postTokens": 31_000}}
 
     async def go():
         await h.turn("work")
-        await h.pre_compact({"trigger": "auto"}, None, None)
-        states.append(store.compaction(sid)["state"])
-        for m in (h.client.replay(0), boundary(), text("carrying on")):
+        await h.pre_compact({"trigger": "auto", "transcript_path": "/p/s/subagents/agent-a1.jsonl"}, None, None)
+        seen.append(store.compaction(sid)["state"])
+        msgs = [h.client.replay(0), *([SystemMessage(subtype="compact_boundary", data=meta)] if boundary else []),
+                text("carrying on"), *([result("done")] if then == "end" else []), None]
+        for m in msgs:
             h.client.feed.put_nowait(m)
-        h.client.feed.put_nowait(None)
         await h.read()
-        states.append(store.compaction(sid)["state"])
+        if then == "timeout":
+            monkeypatch.setattr(host_mod, "COMPACT_TIMEOUT", -1)   # any cycle open now is past it
+            await h.poll()
     run(go())
-    assert states == ["compacting", "completed"] and h.cycle is None and h.pending == 1, states
-    store.queue(sid, "queued while the turn still runs")   # no longer refused
+    c = store.compaction(sid)
+    assert seen == [None] and h.cycle is None, f"{desc}: {seen}"
+    if boundary:
+        assert (c["state"], c["origin"]) == ("completed", "auto"), desc
+        assert store.item(sid, c["item"])["status"] == "done", desc
+        assert store.thread(sid, c["item"])[-1]["body"] == "950k → 31k", f"{desc}: before and after"
+        assert store.item(sid, c["item"])["title"] == "Compact demo: 950k context", desc
+    else:
+        assert c["state"] is None and c["item"] is None, f"{desc}: {dict(c)}"
+        store.request_compact(sid, "keep the plan")   # accepted: no cycle holds it off
+        assert store.session(sid)["compact_request"] is not None, desc
 
 
 @pytest.mark.parametrize("command, state, desc", [
@@ -616,27 +635,6 @@ def test_interrupt_after_the_notes_came_never_compacts(host, store, sid):
     run(host.poll())
     assert not any(q.startswith("/compact") for q in host.client.queries), host.client.queries
     assert store.compaction(sid)["state"] == "cancelled" and host.cycle is None and host.late_key is None
-
-
-def test_claude_codes_own_compaction_says_its_size_on_its_task(streamed, store, sid):
-    """PR 2 review: an auto cycle ends at its boundary, its task's note giving the size before."""
-    from claude_agent_sdk import SystemMessage
-    store.set_runner(sid, "sdk")
-    h = streamed
-    boundary = SystemMessage(subtype="compact_boundary", data={"compact_metadata": {"preTokens": 950_000,
-                                                                                  "postTokens": 31_000}})
-
-    async def go():
-        await h.turn("work")
-        await h.pre_compact({"trigger": "auto"}, None, None)
-        for m in (h.client.replay(0), boundary, None):
-            h.client.feed.put_nowait(m)
-        await h.read()
-    run(go())
-    c = store.compaction(sid)
-    assert c["state"] == "completed" and store.item(sid, c["item"])["status"] == "done"
-    assert store.thread(sid, c["item"])[-1]["body"] == "950k → 31k", "before and after, from its boundary"
-    assert store.item(sid, c["item"])["title"] == "Compact demo: 950k context"
 
 
 def test_a_locked_context_write_never_stops_a_cycle_ending(host, store, sid, monkeypatch):

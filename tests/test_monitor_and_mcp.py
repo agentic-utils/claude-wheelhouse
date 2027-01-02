@@ -545,12 +545,14 @@ def test_parking_itself_drops_a_pending_compact_request(store, sid):
 
 
 @pytest.mark.parametrize("trigger, origin, desc", [
-    ("auto", "auto", "Claude Code's own, at full context"),
-    ("manual", "person", "/compact typed in the tab: the person's"),
+    ("auto", "auto", "Claude Code's own, at full context: booked at SessionStart alone (#438)"),
+    ("manual", "person", "/compact typed in the tab: the person's, a cycle from PreCompact"),
 ])
 def test_a_tabs_compaction_is_a_cycle_from_its_hooks(store, sid, monkeypatch, capsys, trigger, origin, desc):
-    """#244, Q4: the plugin's PreCompact hook starts the cycle at compacting (blue, the wheelhouse's
-    sends held, the task item); its SessionStart after compaction completes it."""
+    """#244, Q4: the plugin's PreCompact hook starts a typed /compact's cycle at compacting (blue,
+    the wheelhouse's sends held, the task item); its SessionStart after compaction completes it.
+    #438: PreCompact with trigger auto, which a subagent's own compaction fires too, starts none:
+    the session's SessionStart books it, completed in one go."""
     import json
     from claude_wheelhouse import cli
     from claude_wheelhouse.store import compacting_now
@@ -559,10 +561,14 @@ def test_a_tabs_compaction_is_a_cycle_from_its_hooks(store, sid, monkeypatch, ca
     monkeypatch.setattr("claude_wheelhouse.store.db_path", lambda: store.path)
     cli.compaction_hook()
     c = store.compaction(sid)
-    assert (c["state"], c["origin"]) == ("compacting", origin) and compacting_now(store.session(sid)), desc
-    assert store.item(sid, c["item"])["status"] == "running", desc
+    if trigger == "auto":   # a subagent's would never end: nothing until the session's SessionStart
+        assert c["state"] is None and not compacting_now(store.session(sid)), desc
+    else:
+        assert (c["state"], c["origin"]) == ("compacting", origin) and compacting_now(store.session(sid)), desc
+        assert store.item(sid, c["item"])["status"] == "running", desc
     cli.open_items()
-    assert store.compaction(sid)["state"] == "completed", desc
+    c = store.compaction(sid)
+    assert (c["state"], c["origin"]) == ("completed", origin), desc
     assert store.item(sid, c["item"])["status"] == "done", f"{desc}: its task done with it"
 
 

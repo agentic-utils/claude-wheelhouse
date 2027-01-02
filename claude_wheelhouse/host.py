@@ -609,10 +609,9 @@ class Host:
         return key
 
     def compacting(self) -> str | None:
-        """The activity line of the compaction cycle whose turn is to come or running (or
-        Claude Code's own, running now), if any."""
+        """The activity line of the compaction cycle whose turn is to come or running, if any."""
         c = self.cycle
-        return c.line if c and (c.origin == "auto" or c.turn() in self.sent) else None
+        return c.line if c and c.turn() in self.sent else None
 
     def led(self, activity: str) -> str:
         """activity, led by the line of a compaction whose turn is to come or running."""
@@ -1171,12 +1170,11 @@ class Host:
                 if c.key is not None:
                     self.late_key = c.key
             return
-        if c.state == "compacting" and c.waited is None and (c.origin == "auto" or list(self.sent) == [c.key]):
-            c.waited = at   # running now: Claude Code's own, or /compact with nothing left ahead of it
+        if c.state == "compacting" and c.waited is None and list(self.sent) == [c.key]:
+            c.waited = at   # running now: /compact with nothing left ahead of it
         if c.state == "compacting" and c.waited is not None and at - c.waited > COMPACT_TIMEOUT:
             self.end_cycle("failed", TIMED_OUT)
-            if c.origin != "auto":   # Claude Code's own runs inside a turn whose line is that turn's
-                self.store.set_activity(self.sid, NOT_COMPACTED.format(why=TIMED_OUT))
+            self.store.set_activity(self.sid, NOT_COMPACTED.format(why=TIMED_OUT))
         elif c.state == "preparing" and c.question is not None:
             item = self.store.item(self.sid, c.question)
             if item is None or item["status"] in CLOSED:   # Keep waiting (Abort interrupts too): the clock again
@@ -1196,18 +1194,20 @@ class Host:
             c.question = None
 
     async def pre_compact(self, inp, tool_use_id, context) -> dict:
-        """Claude Code's PreCompact hook: its own compaction at full context (trigger auto),
-        with no cycle under way, is a cycle too, from compacting: blue, closed, until its turn
-        ends. The wheelhouse's own /compact (trigger manual) is in its cycle already."""
-        try:
-            if (inp or {}).get("trigger") == "auto" and self.cycle is None:
-                if cid := self.store.start_compaction(self.sid, "auto", "compacting"):
-                    self.cycle = Cycle(cid, "auto", None, state="compacting",
-                                       line="compacting: Claude Code's own, at full context")
-                    self.store.set_activity(self.sid, self.cycle.line)
-        except sqlite3.OperationalError as e:   # a locked database: the compaction goes ahead regardless
-            print(f"{now()} {e}: auto-compaction not recorded", file=sys.stderr, flush=True)
+        """Claude Code's PreCompact hook: noted in the host's log, never a cycle (#438). It fires
+        for a subagent's own compaction too, which the session's stream never ends, and its input
+        doesn't say whose it is. Claude Code's own compaction of the session is booked when its
+        compact_boundary arrives (book_auto); the wheelhouse's /compact is in its cycle already."""
+        inp = inp or {}
+        print(f"{now()} PreCompact ({inp.get('trigger')}): {inp.get('transcript_path')}", file=sys.stderr, flush=True)
         return {}
+
+    def book_auto(self, pre: int | None, post: int | None) -> None:
+        """Claude Code's own compaction of the session, at full context, as its compact_boundary
+        says: booked as a cycle completed in one go, with its sizes before and after. None while
+        another cycle is active: that cycle's end says what happened."""
+        if cid := self.store.start_compaction(self.sid, "auto", "compacting", tokens=pre):
+            self.store.move_compaction(self.sid, cid, "completed", compacted_note(pre, post), pre)
 
     # Claude Code's messages
 
@@ -1251,8 +1251,9 @@ class Host:
                     meta = m.data.get("compact_metadata") or m.data.get("compactMetadata") or {}
                     pre, self.compacted_to = transcript.boundary_tokens(meta)
                     self.compacted_from = pre or 0
-                    if self.cycle is not None and self.cycle.origin == "auto":   # Claude Code's own, mid-turn: done now
-                        self.end_cycle("completed", compacted_note(pre, self.compacted_to), tokens=pre)
+                    # Claude Code's own, mid-turn. A wheelhouse /compact's is its cycle's, even one given up on (late_key)
+                    if self.cycle is None and self.late_key is None:
+                        self.book_auto(pre, self.compacted_to)
                 elif isinstance(m, ResultMessage):
                     ended = [self.sent.pop(k) for k in self.taken_up if k in self.sent]
                     if not ended and self.sent and getattr(m, "origin", None) is None:
@@ -1340,8 +1341,8 @@ class Host:
         self.compacted_last = self.compacted_from is not None
         then, driven = None, False
         tokens = await self.context()   # first: a completed cycle's note says before and after
-        if c is not None and c.state == "compacting" and (c.origin == "auto" or c.key not in self.sent):
-            driven = c.origin != "auto"   # Claude Code's own is "automatic" to the session
+        if c is not None and c.state == "compacting" and c.key not in self.sent:
+            driven = True
             if self.compacted_last:
                 then, ended = c.then, "completed"
                 if then == "park":   # the park is the cycle's end: parked first, then completed

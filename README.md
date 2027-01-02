@@ -1065,9 +1065,12 @@ the session has said nothing on it for 15 minutes. Nothing ever closes by itself
   `WHEELHOUSE_SCENE=hitchhikers` set: `make stop`, then `WHEELHOUSE_SCENE=hitchhikers make run`
   (the daemon picks the scene, so it must start with it set). Unset, or not a scene's name,
   each compaction picks one at random as ever.
-  A session in a terminal tab gets the same, from the plugin's PreCompact hook, whether
-  `/compact` was typed there or Claude Code compacted by itself; there the wheelhouse can hold
-  only what it sends, never what's typed in the tab. The session can also ask for a compaction itself, with
+  A session in a terminal tab gets the same from the plugin's hooks when `/compact` is typed
+  there; there the wheelhouse can hold only what it sends, never what's typed in the tab. When
+  Claude Code compacts a session by itself at full context, in the wheelhouse or a tab, the
+  compaction is listed once it is done, as completed with its sizes, and nothing is held while
+  it runs. A subagent compacting its own context is not the session's compaction and is never
+  listed. The session can also ask for a compaction itself, with
   the `request_compact` tool and the notes it wants kept, for long autonomous runs: the
   wheelhouse compacts it once its turn ends, never during it, as if you had pressed Compact
   with those instructions (then just compact). One request at a time, none within 30
